@@ -24,7 +24,9 @@ test("settings, memory, separate credentials and remote approval", async () => {
   }, configurable: true });
   const requests = [];
   globalThis.fetch = async (url, opts) => {
-    if (url.startsWith("skills/")) return new Response(readFileSync(url));
+    if (String(url).startsWith("skills/")) return new Response(readFileSync(url));
+    if (String(url) === "/api/me" || String(url).startsWith("/api/"))
+      return new Response("ไม่พบไฟล์", { status: 404 });
     requests.push({ url, opts });
     const data = JSON.parse(opts.body);
     if (data.method) {

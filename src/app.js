@@ -17,6 +17,7 @@ import { createSessionManager } from "./sessions.js";
 import { createMemoryManager, memoryCandidate } from "./memory.js";
 import { buildContext, createMemoryReviewState, resolveMemoryApproval } from "./context.js";
 import { migrateLegacyMemory, saveLegacyMemory } from "./legacy-migration.js";
+import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from "./core-client.js";
 
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), inputEl = $("input"), sendBtn = $("send");
@@ -31,6 +32,20 @@ const COMPUTE_PROVIDER_STORAGE = "sydear-agent.compute-provider";
 const INSTABOX_KEY_STORAGE = "sydear-agent.instabox-key";
 const INSTABOX_MACHINE_STORAGE = "sydear-agent.instabox-machine";
 const history = []; // {role, content} — ไม่รวม system prompt
+const coreClient = createCoreClient();
+const coreBoot = await coreClient.me();
+const coreMode = coreBoot.mode === "core";
+let coreSettings = null;
+if (coreMode) document.body?.classList?.add("core-mode");
+if (coreMode && !coreBoot.authenticated) {
+  document.body?.classList?.add("core-unauth");
+  if (inputEl) inputEl.disabled = true;
+  if (sendBtn) sendBtn.disabled = true;
+  if ($("toggleSettings")) $("toggleSettings").disabled = true;
+  if ($("settings")) $("settings").inert = true;
+  if (modelEl) modelEl.disabled = true;
+}
+if (coreMode && $("loginLink") && coreBoot.loginUrl) $("loginLink").href = coreBoot.loginUrl;
 
 for (const model of MODELS) {
   const opt = document.createElement("option");
@@ -41,25 +56,42 @@ const storedModel = localStorage.getItem(MODEL_STORAGE);
 modelEl.value = MODELS.includes(storedModel) ? storedModel : MODELS[0];
 modelEl.addEventListener("change", () => localStorage.setItem(MODEL_STORAGE, modelEl.value));
 
-keyEl.value = localStorage.getItem(KEY_STORAGE) || "";
+keyEl.value = coreMode ? "" : (localStorage.getItem(KEY_STORAGE) || "");
 renderKeyState();
 $("toggleSettings").addEventListener("click", async () => {
   $("settings").classList.toggle("open");
   if ($("settings").classList.contains("open")) await inspectMemoryPreview();
 });
-$("saveKey").addEventListener("click", () => {
+$("saveKey").addEventListener("click", async () => {
   const key = keyEl.value.trim();
+  if (coreMode) {
+    try {
+      coreSettings = await coreClient.saveSettings(key ? { sydearApiKey: key } : {});
+      keyEl.value = "";
+      renderCoreSettings();
+    } catch (err) { keyStateEl.textContent = err.message; }
+    return;
+  }
   if (key) localStorage.setItem(KEY_STORAGE, key);
   else localStorage.removeItem(KEY_STORAGE);
   renderKeyState();
 });
 function renderKeyState() {
+  if (coreMode) {
+    keyStateEl.textContent = coreSettings?.hasSydearKey
+      ? "บันทึกคีย์บนเซิร์ฟเวอร์แล้ว · " + (coreSettings.sydearKeyMask || "")
+      : "ยังไม่มีคีย์ วางคีย์หรือกดออกคีย์อัตโนมัติ";
+    return;
+  }
   keyStateEl.textContent = localStorage.getItem(KEY_STORAGE)
     ? "บันทึกคีย์แล้ว (เก็บในเบราว์เซอร์นี้เท่านั้น)"
     : "ยังไม่มีคีย์ ใส่คีย์ก่อนเริ่มคุย";
 }
 
 function currentProviderSettings() {
+  if (coreMode) {
+    return { provider: "sydear", baseUrl: "/api/gateway/chat", apiKey: coreSettings?.hasSydearKey ? "core" : "" };
+  }
   const customUrl = ($("customBaseUrl")?.value || localStorage.getItem(CUSTOM_URL_STORAGE) || "").trim();
   const customOn = $("customProvider")?.checked || Boolean(localStorage.getItem(CUSTOM_URL_STORAGE));
   if (!customOn || !customUrl) {
@@ -74,6 +106,11 @@ function currentProviderSettings() {
 }
 
 function currentCompute() {
+  if (coreMode) {
+    const provider = coreSettings?.computeProvider || $("computeProvider")?.value || "none";
+    if (provider !== "instabox") return createComputeProvider({ provider: "none" });
+    return createRemoteComputeProvider({ client: coreClient, providerId: "instabox" });
+  }
   const provider = localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none";
   return createComputeProvider({
     provider,
@@ -94,6 +131,46 @@ if ($("instaboxMachine")) $("instaboxMachine").value = localStorage.getItem(INST
 renderComputeState((localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none") === "none"
   ? "ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0"
   : "เลือก InstaBox แล้ว ใส่คีย์ของบัญชีคุณเอง");
+
+function telegramLabel(status) {
+  if (!status || status.state === "stopped") return "หยุดอยู่";
+  if (status.state === "running") return "กำลังทำงาน";
+  return "ผิดพลาด" + (status.lastError ? " · " + status.lastError : "");
+}
+
+function renderCoreSettings() {
+  if (!coreMode || !coreSettings) return;
+  if (MODELS.includes(coreSettings.model)) modelEl.value = coreSettings.model;
+  if ($("computeProvider")) $("computeProvider").value = coreSettings.computeProvider || "none";
+  if ($("instaboxMachine")) $("instaboxMachine").value = coreSettings.instaboxMachineId || "";
+  if ($("instaboxMachineName")) $("instaboxMachineName").value = coreSettings.instaboxMachineName || "";
+  if ($("telegramOwnerId")) $("telegramOwnerId").value = coreSettings.telegramOwnerId || "";
+  if ($("telegramEnabled")) $("telegramEnabled").checked = Boolean(coreSettings.telegramEnabled);
+  if ($("memberBadge")) {
+    const credit = coreBoot.creditBalance == null ? "" : " · เครดิต " + coreBoot.creditBalance;
+    $("memberBadge").textContent = (coreBoot.displayName || coreBoot.email || coreBoot.userId || "สมาชิก SYDEAR") + credit;
+  }
+  renderKeyState();
+  renderComputeState(coreSettings.computeProvider === "instabox"
+    ? (coreSettings.hasInstaboxKey
+      ? "บันทึกคีย์เครื่องแล้ว · " + (coreSettings.instaboxKeyMask || "")
+      : "เลือก InstaBox แล้ว ใส่คีย์ของบัญชีคุณเอง")
+    : "ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0");
+  if ($("telegramState")) $("telegramState").textContent = telegramLabel(coreSettings.telegram);
+  if ($("apiKey")) $("apiKey").placeholder = "วางคีย์ใหม่ หรือเว้นว่างเพื่อคงคีย์เดิม";
+  if ($("instaboxKey")) $("instaboxKey").placeholder = coreSettings.hasInstaboxKey
+    ? "คีย์เดิม " + coreSettings.instaboxKeyMask + " · วางใหม่เพื่อเปลี่ยน"
+    : "ibk_... เก็บเข้ารหัสบนเซิร์ฟเวอร์";
+}
+
+if (coreMode && coreBoot.authenticated) {
+  try {
+    coreSettings = await coreClient.settings();
+    renderCoreSettings();
+  } catch (err) {
+    keyStateEl.textContent = err.message;
+  }
+}
 
 $("saveAdvanced")?.addEventListener("click", () => {
   const enabled = $("customProvider").checked;
@@ -123,6 +200,21 @@ $("saveCompute")?.addEventListener("click", async () => {
   const provider = $("computeProvider").value === "instabox" ? "instabox" : "none";
   const key = $("instaboxKey").value.trim();
   $("instaboxKey").value = "";
+  if (coreMode) {
+    try {
+      coreSettings = await coreClient.saveSettings({
+        computeProvider: provider,
+        instaboxApiKey: key,
+        instaboxMachineId: $("instaboxMachine").value.trim(),
+        instaboxMachineName: $("instaboxMachineName")?.value.trim() || "",
+      });
+      renderCoreSettings();
+      if (provider === "none") return;
+      const status = await currentCompute().status();
+      renderComputeState(status.detail || status.state);
+    } catch (err) { renderComputeState(err.message); }
+    return;
+  }
   localStorage.setItem(COMPUTE_PROVIDER_STORAGE, provider);
   if (key) localStorage.setItem(INSTABOX_KEY_STORAGE, key);
   const machine = $("instaboxMachine").value.trim();
@@ -139,14 +231,75 @@ $("saveCompute")?.addEventListener("click", async () => {
     renderComputeState(err.message + " · ถ้าเบราว์เซอร์เรียก InstaBox ไม่ได้เพราะ CORS ให้ใช้ Telegram/self-host");
   }
 });
+$("checkCompute")?.addEventListener("click", async () => {
+  try {
+    const status = await currentCompute().status();
+    const name = status.machineId ? " · " + status.machineId : "";
+    renderComputeState((status.detail || status.state) + name);
+  } catch (err) { renderComputeState(err.message); }
+});
 $("pauseCompute")?.addEventListener("click", async () => {
-  if ((localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none") === "none") {
+  const provider = coreMode
+    ? (coreSettings?.computeProvider || "none")
+    : (localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none");
+  if (provider === "none") {
     renderComputeState("ยังไม่ได้เชื่อมต่อเครื่อง");
     return;
   }
   if (!confirm("พักเครื่อง InstaBox ตอนนี้?")) return;
   try { renderComputeState((await currentCompute().pause()).detail || "พักแล้ว"); }
   catch (err) { renderComputeState(err.message); }
+});
+$("issueKey")?.addEventListener("click", async () => {
+  if (!coreMode) return;
+  try {
+    const issued = await coreClient.issueKey();
+    coreSettings = await coreClient.settings();
+    renderCoreSettings();
+    keyStateEl.textContent = "ออกคีย์แล้ว · " + (issued.sydearKeyMask || coreSettings.sydearKeyMask || "");
+  } catch (err) { keyStateEl.textContent = err.message; }
+});
+$("clearSydearKey")?.addEventListener("click", async () => {
+  if (!coreMode) return;
+  try {
+    coreSettings = await coreClient.saveSettings({ clearSydearKey: true });
+    renderCoreSettings();
+  } catch (err) { keyStateEl.textContent = err.message; }
+});
+$("clearInstaboxKey")?.addEventListener("click", async () => {
+  if (coreMode) {
+    try {
+      coreSettings = await coreClient.saveSettings({ clearInstaboxKey: true });
+      renderCoreSettings();
+    } catch (err) { renderComputeState(err.message); }
+    return;
+  }
+  localStorage.removeItem(INSTABOX_KEY_STORAGE);
+  renderComputeState("ลบคีย์เครื่องในเบราว์เซอร์แล้ว");
+});
+$("saveTelegram")?.addEventListener("click", async () => {
+  if (!coreMode) return;
+  try {
+    coreSettings = await coreClient.saveSettings({
+      telegramBotToken: $("telegramToken").value.trim(),
+      telegramOwnerId: $("telegramOwnerId").value.trim(),
+      telegramEnabled: $("telegramEnabled").checked,
+    });
+    $("telegramToken").value = "";
+    renderCoreSettings();
+  } catch (err) { $("telegramState").textContent = err.message; }
+});
+$("clearTelegramToken")?.addEventListener("click", async () => {
+  if (!coreMode) return;
+  try {
+    coreSettings = await coreClient.saveSettings({ clearTelegramToken: true, telegramEnabled: false });
+    renderCoreSettings();
+  } catch (err) { $("telegramState").textContent = err.message; }
+});
+modelEl.addEventListener("change", async () => {
+  if (!coreMode) return;
+  try { coreSettings = await coreClient.saveSettings({ model: modelEl.value }); }
+  catch (err) { keyStateEl.textContent = err.message; }
 });
 
 function addMessage(role, text = "") {
@@ -530,12 +683,15 @@ $("composer").onsubmit = async e => {
         chat: async opts => {
           bubble = addMessage("assistant", "กำลังคิด…");
           let answer = "";
-          const result = await streamChat({ ...opts, model, apiKey, timeoutMs: timeouts.llmMs,
-            baseUrl: providerSettings.baseUrl, onDelta: chunk => {
+          const onDelta = chunk => {
             answer += chunk;
             bubble.textContent = answer;
             chatEl.scrollTop = chatEl.scrollHeight;
-          } });
+          };
+          const result = coreMode
+            ? await streamCoreChat({ ...opts, model, onDelta })
+            : await streamChat({ ...opts, model, apiKey, timeoutMs: timeouts.llmMs,
+              baseUrl: providerSettings.baseUrl, onDelta });
           if (!answer) bubble.remove();
           if (answer && Number.isFinite(result.usage?.total_tokens)) {
             const meta = document.createElement("span");

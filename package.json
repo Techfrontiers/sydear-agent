@@ -12,6 +12,7 @@
     "test": "node --test",
     "check": "for f in src/*.js channels/*.js scripts/*.mjs test/*.js; do node --check \"$f\" || exit 1; done",
     "start:telegram": "node channels/telegram.js",
-    "serve:web": "node scripts/serve-web.mjs"
+    "serve:web": "node scripts/serve-web.mjs",
+    "start:core": "node scripts/serve-core.mjs"
   }
 }

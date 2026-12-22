@@ -71,6 +71,13 @@
   #servers button{padding:6px 10px}
   #chat{min-height:0}
   header select{max-width:42vw}
+  body:not(.core-mode) .core-only{display:none !important}
+  body.core-mode .static-only{display:none}
+  body.core-unauth #composer, body.core-unauth #settings{opacity:.55;pointer-events:none}
+  #loginBanner{display:none;margin:16px auto;max-width:860px;padding:16px 18px;background:var(--surface);
+    border:1px solid var(--border);border-radius:var(--radius)}
+  body.core-unauth #loginBanner{display:block}
+  #memberBadge{font-size:12px;color:var(--muted);white-space:nowrap}
   @media(max-width:640px){
     header{flex-wrap:wrap;gap:6px;padding:8px 12px}
     header select{order:2;width:100%;max-width:100%}
@@ -87,15 +94,24 @@
     <p>เอเจนต์ของคุณ ใช้เครดิต SYDEAR Gateway</p>
   </div>
   <div class="spacer"></div>
+  <span id="memberBadge" class="core-only"></span>
   <select id="model" aria-label="เลือกโมเดล"></select>
   <button class="ghost" id="toggleSettings" type="button">ตั้งค่า</button>
 </header>
+
+<div id="loginBanner" role="alert">
+  <strong>เข้าสู่ระบบด้วยบัญชี SYDEAR</strong>
+  <p>โหมด Core ต้องใช้บัญชีสมาชิก SYDEAR ก่อนตั้งค่าและคุยกับเอเจนต์</p>
+  <p><a id="loginLink" href="https://portal.sydear.space">ไปที่หน้าเข้าสู่ระบบ</a></p>
+</div>
 
 <section id="settings"><div class="panel"><div class="row">
   <label for="apiKey">SYDEAR Gateway API key</label>
   <input id="apiKey" type="password" placeholder="วางคีย์ของคุณที่นี่ เก็บในเบราว์เซอร์เครื่องนี้เท่านั้น"
          autocomplete="off">
   <button id="saveKey" type="button">บันทึกคีย์</button>
+  <button id="issueKey" class="core-only" type="button">ออกคีย์ SYDEAR อัตโนมัติ</button>
+  <button id="clearSydearKey" class="ghost core-only" type="button">ลบคีย์ SYDEAR</button>
   <span id="keyState"></span>
 </div>
   <details open><summary>ห้องสนทนา</summary>
@@ -141,10 +157,30 @@
              placeholder="ibk_... เก็บในเบราว์เซอร์นี้เท่านั้น">
       <input id="instaboxMachine" type="text" aria-label="รหัสเครื่อง InstaBox"
              placeholder="รหัสเครื่อง m_... ถ้ามีอยู่แล้ว">
+      <input id="instaboxMachineName" type="text" aria-label="ชื่อเครื่อง InstaBox"
+             placeholder="ชื่อเครื่อง ถ้าไม่ระบุรหัส">
       <button id="saveCompute" type="button">บันทึกเครื่อง</button>
+      <button class="ghost" id="checkCompute" type="button">เช็กสถานะเครื่อง</button>
+      <button class="ghost" id="clearInstaboxKey" type="button">ลบคีย์เครื่อง</button>
       <button class="ghost" id="pauseCompute" type="button">พักเครื่อง</button>
     </div>
     <p id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0</p>
+  </details>
+  <details class="core-only" id="telegramPanel"><summary>Telegram Bot</summary>
+    <p>ตั้งค่าบอทส่วนตัวจากหน้านี้ได้เลย ไม่ต้องแก้ไฟล์ .env โทเคนถูกเก็บเข้ารหัสบนเซิร์ฟเวอร์
+    และจะไม่ถูกส่งกลับมาแสดงแบบเต็ม</p>
+    <div class="row">
+      <input id="telegramToken" type="password" autocomplete="off" aria-label="Telegram bot token"
+             placeholder="โทเคนบอทจาก BotFather">
+      <input id="telegramOwnerId" type="text" aria-label="Telegram owner id"
+             placeholder="รหัสผู้ใช้ Telegram ของคุณ">
+    </div>
+    <label class="row"><input type="checkbox" id="telegramEnabled"> เปิดบอท Telegram</label>
+    <div class="row">
+      <button id="saveTelegram" type="button">บันทึก Telegram</button>
+      <button class="ghost" id="clearTelegramToken" type="button">ลบโทเคนบอท</button>
+    </div>
+    <p id="telegramState" role="status">หยุดอยู่</p>
   </details>
   <details><summary>ขั้นสูง · ปลายทางโมเดลกำหนดเอง</summary>
     <p>ค่าเริ่มต้นใช้ SYDEAR Gateway ที่ https://sydear.space/v1 เปิดตัวเลือกนี้เฉพาะเมื่อต้องการ

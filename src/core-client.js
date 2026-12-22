@@ -1,0 +1,180 @@
+// Browser helper for Core Server mode. No Node built-ins.
+
+import { ComputeError } from "./compute.js";
+
+export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
+  async function request(path, { method = "GET", body, signal } = {}) {
+    const res = await fetchImpl(path, {
+      method,
+      credentials: "include",
+      headers: body == null ? { Accept: "application/json" } : {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: body == null ? undefined : JSON.stringify(body),
+      signal,
+    });
+    const text = await res.text();
+    let data = {};
+    if (text) {
+      try { data = JSON.parse(text); }
+      catch { data = { error: text }; }
+    }
+    return { res, data };
+  }
+
+  return {
+    async me() {
+      try {
+        const { res, data } = await request("/api/me");
+        if (res.status === 404) return { mode: "static" };
+        if (res.status === 401) return { mode: "core", authenticated: false, ...data };
+        if (!res.ok) return { mode: "static" };
+        return { mode: "core", authenticated: true, ...data };
+      } catch {
+        return { mode: "static" };
+      }
+    },
+    async settings() {
+      const { res, data } = await request("/api/settings");
+      if (!res.ok) throw new Error(data.error || "โหลดการตั้งค่าไม่สำเร็จ");
+      return data;
+    },
+    async saveSettings(patch) {
+      const { res, data } = await request("/api/settings", { method: "PUT", body: patch });
+      if (!res.ok) throw new Error(data.error || "บันทึกการตั้งค่าไม่สำเร็จ");
+      return data;
+    },
+    async issueKey() {
+      const { res, data } = await request("/api/gateway/issue-key", { method: "POST", body: {} });
+      if (!res.ok) throw new Error(data.error || "ออกคีย์ไม่สำเร็จ");
+      return data;
+    },
+    async compute(path, body, signal) {
+      const { res, data } = await request("/api/compute/" + path, {
+        method: path === "status" ? "GET" : "POST",
+        body: path === "status" ? undefined : (body || {}),
+        signal,
+      });
+      if (!res.ok) {
+        const err = new ComputeError(data.kind || "network", data.error || "เรียกเครื่องไม่สำเร็จ");
+        throw err;
+      }
+      return data;
+    },
+  };
+}
+
+function bytesToBase64(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let binary = "";
+  for (const b of arr) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+function base64ToBytes(text) {
+  const binary = atob(String(text || ""));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+export function createRemoteComputeProvider({
+  client = createCoreClient(),
+  providerId = "instabox",
+} = {}) {
+  return {
+    id: providerId,
+    endpoint: "/api/compute",
+    status: (signal) => client.compute("status", null, signal),
+    wake: (signal) => client.compute("wake", {}, signal),
+    exec: (command, { cwd, timeoutMs, signal } = {}) =>
+      client.compute("exec", { command, cwd, timeoutMs }, signal),
+    readFile: async (path, signal) => {
+      const data = await client.compute("read-file", { path }, signal);
+      return base64ToBytes(data.bytes || "");
+    },
+    writeFile: async (path, data, signal) => {
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      await client.compute("write-file", { path, contentBase64: bytesToBase64(bytes) }, signal);
+    },
+    screenshot: async (signal) => {
+      const data = await client.compute("screenshot", {}, signal);
+      if (!data?.bytes) return null;
+      return base64ToBytes(data.bytes);
+    },
+    pause: (signal) => client.compute("pause", {}, signal),
+  };
+}
+
+export async function streamCoreChat({
+  model, messages, tools, onDelta, signal, fetchImpl = globalThis.fetch,
+} = {}) {
+  const res = await fetchImpl("/api/gateway/chat", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify({
+      model, messages, stream: true,
+      ...(tools && tools.length ? { tools } : {}),
+    }),
+    signal,
+  });
+  if (!res.ok) {
+    let message = "เกตเวย์ตอบกลับผิดพลาด";
+    try {
+      const body = await res.json();
+      message = body.error || body.message || message;
+    } catch { /* keep default */ }
+    throw new Error(message);
+  }
+  if (!res.body) throw new Error("เกตเวย์ไม่ได้ส่งข้อมูลกลับมา ลองใหม่อีกครั้ง");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let usage = null;
+  let finishReason = null;
+  const toolCalls = new Map();
+  let complete = false;
+  stream: for (;;) {
+    const { done, value } = await reader.read();
+    if (done && !buffer) break;
+    buffer += done ? "\n" : decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const data = trimmed.slice(5).trim();
+      if (data === "[DONE]") {
+        complete = true;
+        reader.cancel().catch(() => {});
+        break stream;
+      }
+      if (!data) continue;
+      const chunk = JSON.parse(data);
+      if (chunk.error) throw new Error("Gateway stream error");
+      const reason = chunk.choices?.[0]?.finish_reason;
+      if (reason && !["stop", "tool_calls"].includes(reason)) throw new Error("คำตอบไม่สมบูรณ์");
+      if (reason) { complete = true; finishReason = reason; }
+      if (chunk.usage) usage = chunk.usage;
+      const delta = chunk.choices?.[0]?.delta;
+      if (!delta) continue;
+      if (delta.content) {
+        content += delta.content;
+        onDelta?.(delta.content);
+      }
+      for (const tc of delta.tool_calls ?? []) {
+        const cur = toolCalls.get(tc.index) ?? { id: "", name: "", arguments: "" };
+        if (tc.id) cur.id = tc.id;
+        if (tc.function?.name) cur.name += tc.function.name;
+        if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+        toolCalls.set(tc.index, cur);
+      }
+    }
+  }
+  if (!complete) throw new Error("สตรีมขาดก่อนจบ");
+  return { content, toolCalls: [...toolCalls.values()], usage, finishReason };
+}

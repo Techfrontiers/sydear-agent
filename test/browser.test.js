@@ -176,12 +176,15 @@ test("real browser desktop+mobile, mock gateway/MCP, approve/reject/stop/reload"
     await waitFor(`document.body.innerText.includes('partial')`, "partial stream");
     await evaluate("document.getElementById('stop').click()");
     await waitFor(`document.body.innerText.includes('หยุดแล้ว')`, "stopped");
-    // reload keeps key + model, history cleared
+    // reload keeps key + model + chat history (history is saved by default)
     await send("Page.reload");
     await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload");
     assert.equal(await evaluate(
       "localStorage.getItem('sydear-agent.gateway-key')"), "mock-key");
-    assert.equal(await evaluate("document.body.innerText.includes('mock success')"), false);
+    await waitFor(`document.querySelectorAll('#chat .msg').length > 0`, "history restored " + width);
+    assert.equal(await evaluate("document.body.innerText.includes('mock success')"), true);
+    // start fresh for the next viewport pass
+    await evaluate("document.getElementById('reset').click()");
   }
 });
 
@@ -527,6 +530,7 @@ test("browser: attach image + text file, send, previews, lightbox; mobile layout
     await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: width < 640 });
     await send("Page.navigate", { url: base });
     await waitFor(`document.querySelectorAll('#model option').length === 9`, "load " + width);
+    await evaluate("document.getElementById('reset').click()"); // fresh chat (history persists by default)
     await evaluate(`(() => { document.getElementById('toggleSettings').click();
       document.getElementById('apiKey').value = 'mock-key'; document.getElementById('saveKey').click();
       document.getElementById('toggleSettings').click(); })()`);
@@ -619,6 +623,7 @@ test("sweetalert2: real popup for tool approval — once / always / cancel on mo
   assert.match(await evaluate("getComputedStyle(document.querySelector('.swal2-popup')).fontFamily"), /Noto Sans Thai/);
   const denyBg = await evaluate("getComputedStyle(document.querySelector('.swal2-deny')).backgroundColor");
   assert.equal(denyBg, "rgb(237, 233, 254)", "deny button is soft purple, not red");
+  await waitFor(`!document.querySelector('.swal2-cancel').disabled`, '.swal2-cancel enabled');
   await evaluate("document.querySelector('.swal2-cancel').click()");
   await waitFor(`document.body.innerText.includes('ยกเลิกงานก่อนเรียก')`, "cancel denies");
   await waitFor(`!document.querySelector('.swal2-popup')`, "popup closed after cancel");
@@ -627,6 +632,7 @@ test("sweetalert2: real popup for tool approval — once / always / cancel on mo
   // allow once: approved, but not remembered
   await ask("time two");
   await waitFor(popupOpen, "approval popup again");
+  await waitFor(`!document.querySelector('.swal2-confirm').disabled`, '.swal2-confirm enabled');
   await evaluate("document.querySelector('.swal2-confirm').click()");
   await waitFor(`document.body.innerText.includes('mock success')`, "once approved");
   assert.equal(await evaluate("localStorage.getItem('sydear_tool_allow_always_v1')"), null);
@@ -634,6 +640,7 @@ test("sweetalert2: real popup for tool approval — once / always / cancel on mo
   // allow always: remembered for this MCP server
   await ask("time three");
   await waitFor(popupOpen, "approval popup third");
+  await waitFor(`!document.querySelector('.swal2-deny').disabled`, '.swal2-deny enabled');
   await evaluate("document.querySelector('.swal2-deny').click()");
   await waitFor(`${successes} >= 2`, "always approved");
   assert.match(await evaluate("localStorage.getItem('sydear_tool_allow_always_v1')"), /mcp:demo_/);
@@ -651,6 +658,7 @@ test("sweetalert2: real popup for tool approval — once / always / cancel on mo
   await evaluate("document.getElementById('resetToolPermissions').click()");
   await waitFor(popupOpen, "reset confirm popup");
   assert.equal(await evaluate("document.querySelector('.swal2-confirm').textContent"), "รีเซ็ต");
+  await waitFor(`!document.querySelector('.swal2-confirm').disabled`, '.swal2-confirm enabled');
   await evaluate("document.querySelector('.swal2-confirm').click()");
   await waitFor(`document.getElementById('resetToolPermissions').disabled`, "reset done");
   assert.equal(await evaluate("localStorage.getItem('sydear_tool_allow_always_v1')"), null);
@@ -659,6 +667,7 @@ test("sweetalert2: real popup for tool approval — once / always / cancel on mo
   // after reset it asks again; a normal delete confirmation also uses SweetAlert2
   await ask("time five");
   await waitFor(popupOpen, "asks again after reset");
+  await waitFor(`!document.querySelector('.swal2-cancel').disabled`, '.swal2-cancel enabled');
   await evaluate("document.querySelector('.swal2-cancel').click()");
   await waitFor(`!document.querySelector('.swal2-popup')`, "closed");
 });
@@ -688,4 +697,95 @@ test("sweetalert2: destructive delete confirmation uses SweetAlert2 warning popu
   await evaluate("document.querySelector('.swal2-cancel').click()");
   await waitFor(`!document.querySelector('.swal2-popup')`, "closed");
   assert.equal(await evaluate("localStorage.getItem('sydear-agent.instabox-key')"), "ibk_test", "cancel keeps key");
+});
+
+test("chat history persists across page reload by default; new chat + opt-out respected",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "load");
+  assert.equal(await evaluate("localStorage.getItem('sydear-agent.persist-history')"), null);
+  const connectMcp = `(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('apiKey').value = 'mock-key';
+    document.getElementById('saveKey').click();
+    document.getElementById('serverName').value = 'demo_';
+    document.getElementById('serverUrl').value = 'https://demo-underscore.invalid/mcp';
+    document.getElementById('connect').click();
+  })()`;
+  await evaluate(connectMcp);
+  await waitFor(`document.getElementById('status').textContent.includes('พบ 1')`, "mcp connect");
+  assert.equal(await evaluate("document.getElementById('persistHistory').checked"), true, "toggle on by default");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('toggleSettings').click();
+    document.getElementById('input').value = 'ช่วยดูเวลาให้ที';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('mock success')`, "reply");
+  await waitFor(`document.querySelectorAll('#chat .tool-pill.done').length === 1`, "tool done");
+  await new Promise(r => setTimeout(r, 400)); // queued IndexedDB save
+
+  // 1) reload: user bubble, tool pill and assistant reply are back, no Settings needed
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#chat .msg').length >= 3`, "restored after reload");
+  assert.equal(await evaluate("document.getElementById('settings').classList.contains('open')"), false);
+  assert.equal(await evaluate("[...document.querySelectorAll('#chat .msg.user')].some(e => e.innerText.includes('ช่วยดูเวลาให้ที'))"), true);
+  assert.equal(await evaluate("[...document.querySelectorAll('#chat .msg.assistant')].some(e => (e.rawText || '').includes('mock success'))"), true);
+  assert.equal(await evaluate("document.querySelectorAll('#chat .tool-pill.done').length"), 1, "tool pill restored as done");
+  assert.equal(await evaluate("document.querySelectorAll('#chat .tool-pill.running').length"), 0);
+  assert.equal(await evaluate("document.getElementById('empty').hidden"), true, "welcome card hidden");
+  // restored history is sent back to the model as context on the next turn
+  await evaluate(connectMcp);
+  await waitFor(`document.getElementById('status').textContent.includes('พบ 1')`, "mcp reconnect");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('toggleSettings').click();
+    document.getElementById('input').value = 'time again';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.querySelectorAll('#chat .msg.user').length === 2 &&
+    [...document.querySelectorAll('#chat .msg.assistant')].filter(e => (e.rawText || '').includes('mock success')).length === 2`, "second turn");
+  assert.equal(await evaluate("window.__gatewayBodies.at(-1).messages.some(m => m.role === 'user' && m.content === 'ช่วยดูเวลาให้ที')"), true,
+    "restored history is part of the model context");
+  await new Promise(r => setTimeout(r, 400));
+
+  // 2) แชทใหม่ starts fresh and stays fresh after reload
+  await evaluate("document.getElementById('reset').click()");
+  assert.equal(await evaluate("document.querySelectorAll('#chat .msg').length"), 0);
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload after new chat");
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(await evaluate("document.querySelectorAll('#chat .msg').length"), 0, "new chat stays fresh");
+  // older room still listed in Settings
+  await evaluate("document.getElementById('toggleSettings').click()");
+  await waitFor(`document.querySelectorAll('#sessions .row').length >= 1`, "older room listed");
+  await evaluate("document.querySelector('#sessions .row button').click()");
+  await waitFor(`document.querySelectorAll('#chat .msg.user').length === 2`, "older room reopened");
+
+  // 3) opt-out in Settings: nothing restored after reload
+  await evaluate(`(() => { document.getElementById('toggleSettings').click();
+    const p = document.getElementById('persistHistory'); p.checked = false; p.onchange(); })()`);
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload opted out");
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(await evaluate("document.getElementById('persistHistory').checked"), false);
+  assert.equal(await evaluate("document.querySelectorAll('#chat .msg').length"), 0, "opt-out is respected");
+  await evaluate(connectMcp);
+  await waitFor(`document.getElementById('status').textContent.includes('พบ 1')`, "mcp reconnect 2");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('toggleSettings').click();
+    document.getElementById('input').value = 'time opted out';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`[...document.querySelectorAll('#chat .msg.assistant')].some(e => (e.rawText || '').includes('mock success'))`, "reply opted out");
+  await new Promise(r => setTimeout(r, 400));
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload opted out 2");
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(await evaluate("document.querySelectorAll('#chat .msg').length"), 0, "opt-out: new messages not kept");
 });

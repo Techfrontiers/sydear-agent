@@ -536,7 +536,8 @@ $("connect").onclick = async () => {
   } finally { $("connect").disabled = false; }
 };
 
-// Persistent sessions (opt-in). IndexedDB in real browsers, memory fallback.
+// Persistent sessions (on by default; users can opt out in Settings).
+// IndexedDB in real browsers, memory fallback.
 const persistKey = "sydear-agent.persist-history";
 const store = await (async () => {
   try { return await createIndexedDBStorage().init(); }
@@ -678,7 +679,20 @@ $("memoryDetails").addEventListener("toggle", async () => {
 inputEl.addEventListener("input", () => renderMemoryPreview());
 renderMemories();
 let activeSessionId = null;
-const persistOn = () => localStorage.getItem(persistKey) === "on";
+// Default ON: only an explicit "off" disables saving, so chats survive reload.
+const persistOn = () => localStorage.getItem(persistKey) !== "off";
+const activeKey = "sydear-agent.active-session";
+const NEW_CHAT = "__new__";
+let roomEpoch = 0; // bumped whenever the user switches/starts/deletes the open room
+function rememberActive(id) {
+  activeSessionId = id;
+  try {
+    // "" sentinel = user explicitly started a fresh chat; reload stays fresh.
+    localStorage.setItem(activeKey, id || NEW_CHAT);
+  } catch { /* storage unavailable: keep in-memory only */ }
+}
+const isQuotaError = err =>
+  err?.name === "QuotaExceededError" || /quota|พื้นที่เก็บข้อมูล/i.test(String(err?.message || err || ""));
 $("persistHistory").checked = persistOn();
 $("persistHistory").onchange = async () => {
   localStorage.setItem(persistKey, $("persistHistory").checked ? "on" : "off");
@@ -711,27 +725,95 @@ async function renderSessions() {
     remove.onclick = async () => {
       if (!await confirmDialog({ title: "ลบห้องสนทนานี้และประวัติทั้งหมด?", text: "ลบเฉพาะประวัติแชท ความจำระยะยาวจะยังคงอยู่", icon: "warning", confirmText: "ลบ", danger: true })) return;
       await sessions.remove(session.id);
-      if (activeSessionId === session.id) { activeSessionId = null; history.length = 0; clearChat(); }
+      if (activeSessionId === session.id) { roomEpoch++; rememberActive(null); history.length = 0; clearChat(); }
       renderSessions();
     };
     row.append(open, rename, remove);
     box.append(row);
   }
 }
+function renderStoredHistory(messages) {
+  clearChat();
+  const toolCards = [];
+  for (const message of messages) {
+    if (message.role === "user") addMessage("user", message.content);
+    else if (message.role === "assistant") {
+      if (message.content) addMessage("assistant", message.content);
+      for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : [])
+        toolCards.push({ callId: call?.id, el: addMessage("assistant", TOOL_PREFIX + (call?.function?.name || "tool")) });
+    } else if (message.role === "tool" && Array.isArray(message.media) && message.media.length) {
+      let slot = toolCards.find(c => c.callId && c.callId === message.tool_call_id && !c.media);
+      if (!slot) slot = toolCards.find(c => !c.media);
+      if (!slot) {
+        slot = { el: addMessage("assistant", TOOL_PREFIX + (message.toolName || "compute_screenshot")) };
+        toolCards.push(slot);
+      }
+      slot.media = true;
+      attachMediaToTool(slot.el, message.media);
+    }
+  }
+  finishTools(); // restored tool pills are completed, not spinning
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
 async function openSession(id) {
-  activeSessionId = id;
+  roomEpoch++;
+  rememberActive(id);
   history.length = 0;
   history.push(...await sessions.history(id));
-  clearChat();
-  for (const message of history)
-    if (message.role === "user" || (message.role === "assistant" && message.content))
-      addMessage(message.role, message.content);
-    else if (message.role === "tool" && Array.isArray(message.media) && message.media.length) {
-      const card = addMessage("assistant", TOOL_PREFIX + (message.toolName || "compute_screenshot"));
-      attachMediaToTool(card, message.media);
-    }
+  renderStoredHistory(history);
   $("settings").classList.remove("open");
   renderSessions();
+}
+// Reload / reopen: bring back the conversation the user left off in.
+async function restoreActiveSession() {
+  if (!persistOn()) return;
+  try {
+    const saved = localStorage.getItem(activeKey);
+    if (saved === NEW_CHAT) return;
+    let id = saved;
+    if (!id || !(await sessions.get(id))) {
+      // No pointer yet (upgrade from opt-in era) or room deleted: latest room.
+      const rows = await sessions.list();
+      id = rows.find(r => r.turnCount > 0)?.id || null;
+    }
+    if (!id) return;
+    activeSessionId = id;
+    history.length = 0;
+    history.push(...await sessions.history(id));
+    renderStoredHistory(history);
+    try { localStorage.setItem(activeKey, id); } catch { /* ignore */ }
+    renderSessions();
+  } catch { /* never block the app on restore */ }
+}
+let restored = Promise.resolve();
+let saveQueue = Promise.resolve();
+// Append with quota recovery: free oldest stored image blobs first, then
+// drop image blobs from the turn being saved, so text is never lost.
+async function appendTurnWithQuotaRecovery(sessionId, messages) {
+  let payload = messages;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    try {
+      await sessions.appendTurn(sessionId,
+        globalThis.crypto?.randomUUID?.() || String(Date.now()) + "-" + attempt, payload);
+      return true;
+    } catch (err) {
+      if (!isQuotaError(err)) throw err;
+      if (await sessions.pruneOldestMedia()) continue;
+      const stripped = stripStoredImages(payload);
+      if (JSON.stringify(stripped) === JSON.stringify(payload)) return false;
+      payload = stripped;
+    }
+  }
+  return false;
+}
+function stripStoredImages(messages) {
+  return messages.map(m => {
+    const { media, ...rest } = m;
+    if (Array.isArray(rest.content))
+      rest.content = rest.content.map(p => p?.type === "image_url"
+        ? { type: "text", text: "[รูปภาพไม่ได้บันทึกไว้ในประวัติเพราะพื้นที่จัดเก็บเต็ม]" } : p);
+    return rest;
+  });
 }
 $("newSession").onclick = async () => {
   if (!persistOn()) { $("sessionState").textContent = "เปิดบันทึกประวัติถาวรก่อนสร้างห้อง"; return; }
@@ -740,12 +822,14 @@ $("newSession").onclick = async () => {
 };
 $("sessionSearch").oninput = () => renderSessions();
 renderSessions();
+restored = restoreActiveSession();
 
 let current;
 $("stop").onclick = () => current?.abort();
 $("reset").onclick = () => {
+  roomEpoch++;
   history.length = 0;
-  activeSessionId = null;
+  rememberActive(null);
   clearChat();
   $("settings").classList.remove("open");
   inputEl.focus();
@@ -754,6 +838,7 @@ $("composer").onsubmit = async e => {
   e.preventDefault();
   const text = inputEl.value.trim();
   if ((!text && !pendingAttachments.length) || current) return;
+  await restored; // never race the reload restore
   const attachments = pendingAttachments.slice();
   const providerSettings = currentProviderSettings();
   const apiKey = providerSettings.apiKey;
@@ -896,21 +981,42 @@ $("composer").onsubmit = async e => {
     const result = await approval.dispatched;
     void result;
     if (persistOn()) {
-      if (!activeSessionId)
-        activeSessionId = (await sessions.create((text || contentText(userContent) || "ไฟล์แนบ").slice(0, 60))).id;
-      const turnMessages = history.slice(historyBefore).map(m => ({ ...m }));
-      // Persist screenshot previews on their tool messages (UI only; stripped
-      // from outgoing requests because only role/content/tool fields are sent... 
-      // the model never receives media).
-      for (const { name, media } of turnMedia) {
-        const slot = turnMessages.find(m => m.role === "tool" && !m.media &&
-          typeof m.content === "string" && (name !== "compute_screenshot" || m.content.startsWith("Captured PNG screenshot")));
-        if (slot) { slot.media = media; slot.toolName = name; }
+      // Saving must never turn a successful reply into an error bubble.
+      // Queued in order and NOT awaited: the composer unlocks right away so a
+      // quick next message is never dropped while IndexedDB writes.
+      const turnSessionId = activeSessionId;
+      const turnEpoch = roomEpoch;
+      // Snapshot now: a quick next message may extend history before this runs.
+      const completedTurn = history.slice(historyBefore).map(m => ({ ...m }));
+      const saveTurn = async () => {
+      try {
+        await restored;
+        // Same room still open: follow activeSessionId, which an earlier queued
+        // save of this room may have just created. Otherwise keep the room the
+        // turn belonged to, without switching the user back.
+        const sameRoom = roomEpoch === turnEpoch;
+        let targetId = sameRoom ? activeSessionId : turnSessionId;
+        if (!targetId || !(await sessions.get(targetId))) {
+          targetId = (await sessions.create((text || contentText(userContent) || "ไฟล์แนบ").slice(0, 60))).id;
+          if (sameRoom) rememberActive(targetId);
+        }
+        const turnMessages = completedTurn;
+        // Persist screenshot previews on their tool messages (UI only; stripped
+        // from outgoing requests because only role/content/tool fields are sent...
+        // the model never receives media).
+        for (const { name, media } of turnMedia) {
+          const slot = turnMessages.find(m => m.role === "tool" && !m.media &&
+            typeof m.content === "string" && (name !== "compute_screenshot" || m.content.startsWith("Captured PNG screenshot")));
+          if (slot) { slot.media = media; slot.toolName = name; }
+        }
+        if (!await appendTurnWithQuotaRecovery(targetId, turnMessages))
+          $("sessionState").textContent = "พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม จึงบันทึกข้อความล่าสุดไม่ได้ กรุณาลบห้องสนทนาเก่า";
+        renderSessions();
+      } catch {
+        $("sessionState").textContent = "บันทึกประวัติการสนทนาไม่สำเร็จ ประวัติอาจหายเมื่อโหลดหน้าใหม่";
       }
-      await sessions.appendTurn(activeSessionId,
-        globalThis.crypto?.randomUUID?.() || String(Date.now()),
-        turnMessages);
-      renderSessions();
+      };
+      saveQueue = saveQueue.then(saveTurn, saveTurn);
     }
   } catch (err) {
     finishTools();

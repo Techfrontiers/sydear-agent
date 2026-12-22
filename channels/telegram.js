@@ -25,6 +25,7 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
     provider: computeConfig.provider,
     apiKey: computeConfig.apiKey,
     machineId: computeConfig.machineId,
+    machineName: computeConfig.machineName,
     autoPauseMinutes: computeConfig.autoPauseMinutes,
     timeoutMs: timeouts.toolMs,
   });

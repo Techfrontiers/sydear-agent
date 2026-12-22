@@ -88,7 +88,10 @@ export function readComputeConfig(env = {}) {
     provider: provider === "instabox" || provider === "local" ? provider : "none",
     apiKey: env.INSTABOX_API_KEY || "",
     machineId: env.INSTABOX_MACHINE_ID || "",
-    autoPauseMinutes: Number(env.SYDEAR_COMPUTE_AUTO_PAUSE_MINUTES || 30) || 30,
+    machineName: env.INSTABOX_MACHINE_NAME || "",
+    autoPauseMinutes: env.SYDEAR_COMPUTE_AUTO_PAUSE_MINUTES == null || env.SYDEAR_COMPUTE_AUTO_PAUSE_MINUTES === ""
+      ? 0
+      : (Number(env.SYDEAR_COMPUTE_AUTO_PAUSE_MINUTES) || 0),
   };
 }
 

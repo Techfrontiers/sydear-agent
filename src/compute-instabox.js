@@ -4,6 +4,7 @@
 //   Auth: header `X-API-Key: <INSTABOX_API_KEY>` where the key is `ibk_...`
 //   Env: INSTABOX_API_KEY. Never logged, never sent to the guest, never
 //   forwarded as Authorization Bearer.
+//   Optional: INSTABOX_MACHINE_ID, INSTABOX_MACHINE_NAME (default sydear-agent).
 //   GET  /v1/machines                      list
 //   POST /v1/machines                      create (Idempotency-Key) -> 202 operation
 //   GET  /v1/machines/{id}                 status (does not wake)
@@ -19,14 +20,26 @@
 // Screenshot has no dedicated HTTP route: start desktop, capture on DISPLAY=:1
 // to a workspace PNG, then download bytes. Exec stdout is UTF-8 so binary
 // capture goes through the file API.
+//
+// Live free-tier notes:
+//   - A single existing machine is reused even when its name is not sydear-agent.
+//   - POST /wake (and other lifecycle ops) may return 409 operation_conflict
+//     with error.operationId while a resume is already queued; poll that op.
+//   - Do not auto-pause after commands. InstaBox idle-suspends after
+//     autoSuspendAfterSeconds (typically 1800). pause() stays explicit.
 
 import { computeError, normalizeWorkspacePath, COMPUTE_WORKSPACE, registerComputeProvider } from "./compute.js";
 import { redactSecrets } from "./secrets.js";
 import { anySignal, createTimeoutSignal, envTimeouts } from "./timeouts.js";
 
 export const INSTABOX_BASE = "https://api.instabox.sh";
-const MACHINE_NAME = "sydear-agent";
+export const DEFAULT_MACHINE_NAME = "sydear-agent";
 const OUTPUT_CAP = 16_000;
+const PAUSE_WAIT_MS = 5_000;
+const WAKE_PENDING_MESSAGE = "เครื่องกำลังปลุกอยู่ในคิวของ InstaBox (ยังไม่พร้อมใช้งาน) ลองสั่งใหม่ในอีกสักครู่";
+const PAUSE_PENDING_MESSAGE = "ส่งคำขอพักเครื่องแล้ว งานพักอยู่ในคิวของ InstaBox";
+const MISSING_MACHINE_ID_MESSAGE = "ไม่พบเครื่อง InstaBox ตาม INSTABOX_MACHINE_ID ที่ตั้งไว้ ตรวจรหัส m_... ในแดชบอร์ด ระบบจะไม่สร้างเครื่องใหม่ให้อัตโนมัติ";
+const MULTIPLE_MACHINES_MESSAGE = "พบบัญชี InstaBox มีหลายเครื่องและไม่พบเครื่องที่ตรงกับชื่อที่ตั้งไว้ ตั้ง INSTABOX_MACHINE_ID เป็นรหัส m_... ของเครื่องที่ต้องการใช้";
 
 function mapState(state) {
   if (state === "running") return "running";
@@ -47,21 +60,51 @@ function classifyInstabox(status, body, extras) {
   return computeError("network", `InstaBox ตอบกลับผิดพลาด (${status})`, extras);
 }
 
+function conflictOperationId(status, body) {
+  if (status !== 409 || !body) return "";
+  const operationId = body.error?.operationId || body.operationId || "";
+  if (!operationId) return "";
+  const code = body.error?.code || body.code || "";
+  const retryable = body.error?.retryable === true || body.retryable === true;
+  if (code === "operation_conflict" || retryable || operationId) return String(operationId);
+  return "";
+}
+
+function lifecycleOperationId(body, status) {
+  if (!body) return "";
+  if (body.operationId) return String(body.operationId);
+  if (typeof body.id === "string" && body.id.startsWith("op_")) return body.id;
+  if (status === 202 && body.id) return String(body.id);
+  return "";
+}
+
+function matchesName(machine, wantedName) {
+  if (!machine) return false;
+  if (machine.name === wantedName) return true;
+  if (machine.name === DEFAULT_MACHINE_NAME) return true;
+  if (machine.metadata?.sydear === "agent") return true;
+  return false;
+}
+
 export function createInstaboxProvider({
   apiKey = "",
   machineId = "",
+  machineName = "",
   fetchImpl = globalThis.fetch,
   baseUrl = INSTABOX_BASE,
   workspace = COMPUTE_WORKSPACE,
   timeoutMs = envTimeouts().toolMs,
-  autoPauseMinutes = 30,
+  autoPauseMinutes = 0,
   pollMs = 300,
   now = () => Date.now(),
 } = {}) {
   const extras = [apiKey].filter(Boolean);
-  let currentId = machineId || "";
+  const configuredId = String(machineId || "").trim();
+  const wantedName = String(machineName || "").trim() || DEFAULT_MACHINE_NAME;
+  let currentId = configuredId;
   let lastActive = now();
   let pauseTimer = null;
+  let lastOperationId = "";
 
   function requireKey() {
     if (!apiKey) throw computeError("not_configured", "ยังไม่ได้ใส่ INSTABOX_API_KEY");
@@ -74,11 +117,27 @@ export function createInstaboxProvider({
 
   function schedulePause() {
     if (pauseTimer) clearTimeout(pauseTimer);
+    // Default is off: InstaBox free-tier idle auto-suspend handles pausing.
     if (!autoPauseMinutes || autoPauseMinutes <= 0) return;
     pauseTimer = setTimeout(() => {
       pause().catch(() => {});
     }, autoPauseMinutes * 60_000);
     pauseTimer.unref?.();
+  }
+
+  function pendingResult({ state, operationId, machineId: id, message, detail }) {
+    const text = message || detail || WAKE_PENDING_MESSAGE;
+    return {
+      ok: false,
+      pending: true,
+      provider: "instabox",
+      state,
+      hasDesktop: true,
+      operationId: operationId || lastOperationId || "",
+      machineId: id || currentId || "",
+      detail: text,
+      message: text,
+    };
   }
 
   async function request(path, {
@@ -133,18 +192,60 @@ export function createInstaboxProvider({
     return { "Idempotency-Key": globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random() };
   }
 
-  async function waitOperation(operationId, signal) {
-    const deadline = now() + timeoutMs;
+  async function waitOperation(operationId, signal, { budgetMs = timeoutMs } = {}) {
+    lastOperationId = operationId;
+    const deadline = now() + Math.max(1, budgetMs);
+    let lastState = "queued";
     while (now() < deadline) {
       signal?.throwIfAborted();
-      const res = await expectOk(await request("/v1/operations/" + operationId + "?wait=25s", { signal }));
+      const remaining = Math.max(1, deadline - now());
+      let res;
+      try {
+        res = await request("/v1/operations/" + encodeURIComponent(operationId) + "?wait=25s", {
+          signal, timeout: remaining,
+        });
+      } catch (err) {
+        if (err?.kind === "timeout")
+          return { pending: true, operationId, state: lastState };
+        throw err;
+      }
+      if (!res.ok) throw classifyInstabox(res.status, await readJson(res), extras);
       const op = await readJson(res);
-      if (op.state === "succeeded") return op;
+      lastState = op.state || lastState;
+      if (op.state === "succeeded") return { pending: false, op, operationId, state: "succeeded" };
       if (op.state === "failed")
         throw classifyInstabox(500, op.error || {}, extras);
-      await new Promise(r => setTimeout(r, pollMs));
+      const waitMore = deadline - now();
+      if (waitMore <= 0) break;
+      await new Promise(r => setTimeout(r, Math.min(pollMs, waitMore)));
     }
-    throw computeError("timeout", "รอเครื่อง InstaBox นานเกินกำหนด", extras);
+    return { pending: true, operationId, state: lastState };
+  }
+
+  async function runLifecycle(path, {
+    signal, idempotent = false, budgetMs = timeoutMs,
+  } = {}) {
+    let res;
+    try {
+      res = await request(path, {
+        method: "POST",
+        headers: idempotent ? idempotency() : {},
+        body: {},
+        signal,
+        timeout: budgetMs,
+      });
+    } catch (err) {
+      if (err?.kind === "timeout")
+        return { pending: true, operationId: lastOperationId, state: "queued", timedOut: true };
+      throw err;
+    }
+    const body = await readJson(res);
+    const conflictId = conflictOperationId(res.status, body);
+    if (conflictId) return waitOperation(conflictId, signal, { budgetMs });
+    if (!res.ok) throw classifyInstabox(res.status, body, extras);
+    const operationId = lifecycleOperationId(body, res.status);
+    if (operationId) return waitOperation(operationId, signal, { budgetMs });
+    return { pending: false, op: body, operationId: "", state: body.state || "" };
   }
 
   async function getMachine(id = currentId, signal) {
@@ -155,18 +256,46 @@ export function createInstaboxProvider({
     return readJson(res);
   }
 
+  async function listMachines(signal) {
+    const res = await expectOk(await request("/v1/machines?limit=50", { signal }));
+    const list = await readJson(res);
+    if (Array.isArray(list)) return list;
+    return list.machines || [];
+  }
+
   async function findOrRemember(signal) {
+    if (configuredId) {
+      const direct = await getMachine(configuredId, signal);
+      if (direct) {
+        currentId = direct.id || configuredId;
+        return direct;
+      }
+      const machines = await listMachines(signal);
+      const listed = machines.find(m => m.id === configuredId);
+      if (listed) {
+        currentId = listed.id;
+        return listed;
+      }
+      throw computeError("unavailable", MISSING_MACHINE_ID_MESSAGE, extras);
+    }
+
     if (currentId) {
       const machine = await getMachine(currentId, signal);
       if (machine) return machine;
     }
-    const res = await expectOk(await request("/v1/machines?limit=50", { signal }));
-    const list = await readJson(res);
-    const found = (list.machines || []).find(m => m.name === MACHINE_NAME || m.metadata?.sydear === "agent");
-    if (found) {
-      currentId = found.id;
-      return found;
+
+    const machines = await listMachines(signal);
+    const named = machines.find(m => matchesName(m, wantedName));
+    if (named) {
+      currentId = named.id;
+      return named;
     }
+    if (machines.length === 1) {
+      currentId = machines[0].id;
+      return machines[0];
+    }
+    if (machines.length > 1)
+      throw computeError("unavailable", MULTIPLE_MACHINES_MESSAGE, extras);
     return null;
   }
 
@@ -186,6 +315,7 @@ export function createInstaboxProvider({
         provider: "instabox",
         state,
         hasDesktop: true,
+        machineId: machine.id,
         detail: state === "running" ? "เครื่องพร้อมใช้งาน" :
           state === "paused" ? "เครื่องพักอยู่" :
           state === "starting" ? "กำลังเปิดเครื่อง" : "เครื่องยังไม่ทำงาน",
@@ -199,49 +329,79 @@ export function createInstaboxProvider({
   async function wake(signal) {
     requireKey();
     touch();
-    let machine = await findOrRemember(signal);
-    if (!machine) {
-      const created = await expectOk(await request("/v1/machines", {
-        method: "POST",
-        headers: idempotency(),
-        body: { name: MACHINE_NAME, templateId: "agent-browser", metadata: { sydear: "agent" } },
-        signal,
-      }));
-      const op = await readJson(created);
-      currentId = op.machineId || currentId;
-      if (op.id) await waitOperation(op.id, signal);
-      machine = await getMachine(currentId, signal);
-    }
-    if (!machine) throw computeError("unavailable", "สร้างเครื่อง InstaBox ไม่สำเร็จ", extras);
-    currentId = machine.id;
-    if (machine.state === "running") return status(signal);
-    if (machine.state === "suspended" && machine.autoSuspendedAt) {
-      await expectOk(await request("/v1/machines/" + currentId + "/wake", { method: "POST", body: {}, signal }));
-    } else if (machine.state === "suspended" || machine.state === "suspending") {
-      const res = await expectOk(await request("/v1/machines/" + currentId + "/resume", {
-        method: "POST", headers: idempotency(), body: {}, signal,
-      }));
-      const op = await readJson(res);
-      if (op.id) await waitOperation(op.id, signal);
-    } else if (machine.state !== "starting" && machine.state !== "resuming" && machine.state !== "creating") {
-      const res = await expectOk(await request("/v1/machines/" + currentId + "/start", {
-        method: "POST", headers: idempotency(), body: {}, signal,
-      }));
-      const op = await readJson(res);
-      if (op.id) await waitOperation(op.id, signal);
-    }
-    const readyDeadline = now() + timeoutMs;
-    while (now() < readyDeadline) {
-      const latest = await getMachine(currentId, signal);
+    try {
+      let machine = await findOrRemember(signal);
+      if (!machine) {
+        const created = await request("/v1/machines", {
+          method: "POST",
+          headers: idempotency(),
+          body: { name: wantedName, templateId: "agent-browser", metadata: { sydear: "agent" } },
+          signal,
+        });
+        const createdBody = await readJson(created);
+        if (!created.ok) throw classifyInstabox(created.status, createdBody, extras);
+        currentId = createdBody.machineId || currentId;
+        const createOpId = lifecycleOperationId(createdBody, created.status);
+        if (createOpId) {
+          const waited = await waitOperation(createOpId, signal);
+          if (waited.pending) {
+            return pendingResult({
+              state: "starting", operationId: waited.operationId, machineId: currentId,
+              message: WAKE_PENDING_MESSAGE,
+            });
+          }
+        }
+        machine = await getMachine(currentId, signal);
+      }
+      if (!machine) throw computeError("unavailable", "สร้างเครื่อง InstaBox ไม่สำเร็จ", extras);
+      currentId = machine.id;
+      if (machine.state === "running") return status(signal);
+
+      let waited = { pending: false };
+      if (machine.state === "suspended" && machine.autoSuspendedAt) {
+        waited = await runLifecycle("/v1/machines/" + currentId + "/wake", { signal });
+      } else if (machine.state === "suspended" || machine.state === "suspending") {
+        waited = await runLifecycle("/v1/machines/" + currentId + "/resume", { signal, idempotent: true });
+      } else if (machine.state !== "starting" && machine.state !== "resuming" && machine.state !== "creating") {
+        waited = await runLifecycle("/v1/machines/" + currentId + "/start", { signal, idempotent: true });
+      }
+      if (waited.pending) {
+        return pendingResult({
+          state: "starting", operationId: waited.operationId, machineId: currentId,
+          message: WAKE_PENDING_MESSAGE,
+        });
+      }
+
+      const readyDeadline = now() + timeoutMs;
+      while (now() < readyDeadline) {
+        const latest = await getMachine(currentId, signal);
+        if (latest?.state === "running") return status(signal);
+        await new Promise(r => setTimeout(r, pollMs));
+      }
+      const latest = await getMachine(currentId, signal).catch(() => null);
       if (latest?.state === "running") return status(signal);
-      await new Promise(r => setTimeout(r, pollMs));
+      return pendingResult({
+        state: "starting", operationId: lastOperationId, machineId: currentId,
+        message: WAKE_PENDING_MESSAGE,
+      });
+    } catch (err) {
+      if (err?.kind === "timeout") {
+        return pendingResult({
+          state: "starting", operationId: lastOperationId, machineId: currentId,
+          message: WAKE_PENDING_MESSAGE,
+        });
+      }
+      throw err;
     }
-    throw computeError("timeout", "ปลุกเครื่องไม่ทันเวลา", extras);
   }
 
   async function ensureRunning(signal) {
     const snap = await status(signal);
-    if (snap.state !== "running") await wake(signal);
+    if (snap.state === "running") return snap;
+    const woke = await wake(signal);
+    if (woke?.pending || woke?.state !== "running")
+      throw computeError("unavailable", woke?.detail || woke?.message || WAKE_PENDING_MESSAGE, extras);
+    return woke;
   }
 
   async function exec(command, { cwd, timeoutMs: stepTimeout, signal } = {}) {
@@ -332,16 +492,39 @@ export function createInstaboxProvider({
   async function pause(signal) {
     requireKey();
     if (pauseTimer) { clearTimeout(pauseTimer); pauseTimer = null; }
-    const machine = await findOrRemember(signal);
-    if (!machine) return status(signal);
-    currentId = machine.id;
-    if (machine.state === "suspended" || machine.state === "stopped") return status(signal);
-    const res = await expectOk(await request("/v1/machines/" + currentId + "/suspend", {
-      method: "POST", headers: idempotency(), body: {}, signal,
-    }));
-    const op = await readJson(res);
-    if (op.id) await waitOperation(op.id, signal);
-    return status(signal);
+    try {
+      const machine = await findOrRemember(signal);
+      if (!machine) return status(signal);
+      currentId = machine.id;
+      if (machine.state === "suspended" || machine.state === "stopped") return status(signal);
+      const budgetMs = Math.min(timeoutMs, PAUSE_WAIT_MS);
+      const waited = await runLifecycle("/v1/machines/" + currentId + "/suspend", {
+        signal, idempotent: true, budgetMs,
+      });
+      if (waited.pending) {
+        let snap;
+        try { snap = await status(signal); }
+        catch { snap = { provider: "instabox", state: mapState(machine.state), hasDesktop: true }; }
+        return {
+          ...snap,
+          ok: false,
+          pending: true,
+          operationId: waited.operationId || lastOperationId,
+          machineId: currentId,
+          detail: PAUSE_PENDING_MESSAGE,
+          message: PAUSE_PENDING_MESSAGE,
+        };
+      }
+      return status(signal);
+    } catch (err) {
+      if (err?.kind === "timeout") {
+        return pendingResult({
+          state: "paused", operationId: lastOperationId, machineId: currentId,
+          message: PAUSE_PENDING_MESSAGE,
+        });
+      }
+      throw err;
+    }
   }
 
   return {

@@ -21,7 +21,7 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
   const sessions = persist
     ? createSessionManager(store, { owner: "telegram:" + owner, channel: "telegram" }) : null;
   const metaOwner = "telegram:" + owner;
-  let sessionId = null, loaded = false;
+  let sessionId = null, loaded = false, loading = null;
   // Deduplication lives outside the session: /reset must never make an
   // old update processable again (Stage 2.4 P2-02).
   const processedRam = new Set();
@@ -32,17 +32,29 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
       history.splice(0, next);
     }
   };
+  // P1-05: load into temporary state and commit it only when session,
+  // history AND offset all loaded. loaded flips last; a failure leaves
+  // the bot unloaded so the next poll retries initialization instead of
+  // polling from offset 0 with empty history. Concurrent callers share
+  // one initialization attempt.
   async function ensureLoaded() {
     if (loaded) return;
-    loaded = true;
-    if (!persist) return;
-    const rows = await sessions.list();
-    const session = rows[0] || await sessions.create("Telegram");
-    sessionId = session.id;
-    history.push(...await sessions.history(sessionId));
-    trimHistory(); // same context cap after restart as during runtime
-    const saved = await store.get("meta", metaOwner, "offset");
-    if (saved?.offset) offset = saved.offset;
+    if (!persist) { loaded = true; return; }
+    loading ??= (async () => {
+      const rows = await sessions.list();
+      const session = rows[0] || await sessions.create("Telegram");
+      const loadedHistory = await sessions.history(session.id);
+      const saved = await store.get("meta", metaOwner, "offset");
+      // All reads succeeded: commit temp state atomically (single thread).
+      sessionId = session.id;
+      history.length = 0;
+      history.push(...loadedHistory);
+      trimHistory(); // same context cap after restart as during runtime
+      if (saved?.offset) offset = saved.offset;
+      loaded = true;
+    })();
+    try { await loading; }
+    catch (err) { loading = null; throw err; }
   }
   async function api(method, body) {
     const response = await request("https://api.telegram.org/bot" + token + "/" + method, {
@@ -114,10 +126,6 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
         chat: opts => chat({ ...opts, apiKey, model }),
       });
       answer = result.content;
-      if (persist && sessionId)
-        await sessions.appendTurn(sessionId, "update-" + (updateId ?? Date.now()),
-          history.slice(historyBefore));
-      trimHistory();
     } catch {
       // Model/tool failure: no answer was sent yet, error notice is the
       // only side effect. If even that send fails, the claim stays
@@ -126,6 +134,20 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
       await markDone(updateId);
       return;
     }
+    // P1-05: persist the turn BEFORE sending the answer. If the save
+    // fails, nothing is sent, the claim stays "processing" (never
+    // done), offset does not advance, and in-memory history rolls back
+    // so it cannot diverge from the database.
+    if (persist && sessionId) {
+      try {
+        await sessions.appendTurn(sessionId, "update-" + (updateId ?? Date.now()),
+          history.slice(historyBefore));
+      } catch (err) {
+        history.length = historyBefore;
+        throw err;
+      }
+    }
+    trimHistory();
     const chars = Array.from(answer);
     for (let i = 0; i < chars.length; i += 3500)
       await send(chars.slice(i, i + 3500).join(""));
@@ -140,8 +162,11 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
       await handle(update);
       // Offset advances only AFTER the update is fully handled (or
       // safely claimed as unconfirmed), never before processing.
-      offset = update.update_id + 1;
-      if (persist) await store.put("meta", metaOwner, "offset", { offset });
+      const nextOffset = update.update_id + 1;
+      // Persist first: if the write fails, in-memory offset must not
+      // advance past what is stored (P1-05).
+      if (persist) await store.put("meta", metaOwner, "offset", { offset: nextOffset });
+      offset = nextOffset;
     }
   };
 }

@@ -2,7 +2,9 @@
 // proxies, static Web UI, and per-user Telegram bots.
 
 import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { readFileSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { isWebPath } from "../scripts/serve-web.mjs";
 import { createNoneProvider, createComputeProvider } from "./compute.js";
@@ -24,6 +26,43 @@ const TYPES = {
   ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json",
 };
+
+const NO_CACHE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache",
+  Expires: "0",
+};
+
+// Deterministic per-deploy build id: short git HEAD when available, otherwise
+// package.json version + mtime, finally the startup timestamp.
+export function computeBuildVersion(root = process.cwd()) {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: root, encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (/^[0-9a-f]{4,40}$/i.test(out)) return out;
+  } catch { /* not a git checkout */ }
+  try {
+    const pkgPath = join(root, "package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    const mtime = Math.floor(statSync(pkgPath).mtimeMs);
+    return `${pkg.version || "0"}-${mtime.toString(36)}`;
+  } catch { /* fall through */ }
+  return "t" + Date.now().toString(36);
+}
+
+const HTML_ESCAPES = { "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" };
+
+// Version-stamp index.html for Core mode so mobile browsers never reuse an old module graph.
+export function injectBuildVersion(html, version) {
+  const v = encodeURIComponent(version);
+  const meta = `<meta name="sydear-build" content="${String(version).replace(/[&"<>]/g, c => HTML_ESCAPES[c])}">`;
+  let out = String(html)
+    .replace(/(<script\s+src="src\/vendor\/sweetalert2\.all\.min\.js)("[^>]*>)/, `$1?v=${v}$2`)
+    .replace(/(<script\s+type="module"\s+src="src\/app\.js)("[^>]*>)/, `$1?v=${v}$2`);
+  if (!/<meta\s+name="sydear-build"/.test(out)) out = out.replace(/<head>/, () => `<head>\n${meta}`);
+  return out;
+}
 
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -148,7 +187,9 @@ export async function createCoreRuntime({
   jobTimeoutMs,
   connectorFetchImpl,
   connectorLookup,
+  buildVersion: buildVersionOption,
 } = {}) {
+  const buildVersion = String(buildVersionOption || computeBuildVersion(root));
   const authMode = env.SYDEAR_CORE_AUTH_MODE === "gateway" ? "gateway" : "local";
   const loginUrl = env.SYDEAR_LOGIN_URL || "https://portal.sydear.space";
   const gatewayBase = env.SYDEAR_GATEWAY_INTERNAL_URL || "http://127.0.0.1:28080";
@@ -370,10 +411,11 @@ export async function createCoreRuntime({
     }
     const rel = pathname === "/" ? "index.html" : normalize(pathname.slice(1));
     try {
-      const body = await readFile(join(root, rel));
+      let body = await readFile(join(root, rel));
+      if (rel === "index.html") body = Buffer.from(injectBuildVersion(body.toString("utf8"), buildVersion), "utf8");
       res.writeHead(200, {
         "Content-Type": TYPES[extname(rel)] || "application/octet-stream",
-        "Cache-Control": "no-store",
+        ...NO_CACHE_HEADERS,
         "X-Content-Type-Options": "nosniff",
       });
       res.end(req.method === "HEAD" ? undefined : body);
@@ -389,6 +431,15 @@ export async function createCoreRuntime({
 
     if (path === "/api/health" && (method === "GET" || method === "HEAD")) {
       return sendJson(res, 200, { ok: true, mode: authMode });
+    }
+
+    if (path === "/api/version" && (method === "GET" || method === "HEAD")) {
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        ...NO_CACHE_HEADERS,
+        "X-Content-Type-Options": "nosniff",
+      });
+      return res.end(method === "HEAD" ? undefined : JSON.stringify({ version: buildVersion }));
     }
 
     const mutating = method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH";
@@ -891,6 +942,7 @@ export async function createCoreRuntime({
     connectors,
     authMode,
     loginUrl,
+    buildVersion,
     close,
     restoreTelegramBots,
   };

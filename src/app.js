@@ -63,6 +63,36 @@ if (coreMode && !coreBoot.authenticated) {
 }
 if (coreMode && $("loginLink") && coreBoot.loginUrl) $("loginLink").href = coreBoot.loginUrl;
 
+// Build version stamped into index.html by Core (absent in standalone static mode).
+const initialBuild = document.querySelector?.('meta[name="sydear-build"]')?.getAttribute("content") || "";
+const RECONNECT_KEY = "sydear-agent.reconnect-attempts";
+const UPDATE_RELOAD_KEY = "sydear-agent.reloaded-for-build";
+const RECONNECT_MAX_ATTEMPTS = 20;
+const RECONNECT_DELAY_MS = 3000;
+// Server restarting (502/503/504 from the proxy): show a gentle notice and retry
+// instead of kicking the user to the login gate or static mode.
+if (coreMode && coreBoot.transientError) {
+  let attempts = 0;
+  try { attempts = Number(sessionStorage.getItem(RECONNECT_KEY)) || 0; } catch { /* ignore */ }
+  const banner = document.createElement("div");
+  banner.id = "reconnectBanner";
+  banner.setAttribute("role", "status");
+  banner.style.cssText = "position:fixed;left:0;right:0;top:0;z-index:9999;padding:10px 14px;text-align:center;" +
+    "background:#7c3aed;color:#fff;font:14px system-ui,sans-serif";
+  banner.textContent = attempts < RECONNECT_MAX_ATTEMPTS
+    ? "กำลังเชื่อมต่อเซิร์ฟเวอร์อีกครั้ง… (กำลังอัปเดตระบบ กรุณารอสักครู่)"
+    : "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ชั่วคราว กรุณาลองรีเฟรชหน้านี้อีกครั้ง";
+  document.body?.append(banner);
+  if (inputEl) inputEl.disabled = true;
+  if (sendBtn) sendBtn.disabled = true;
+  if (attempts < RECONNECT_MAX_ATTEMPTS) {
+    try { sessionStorage.setItem(RECONNECT_KEY, String(attempts + 1)); } catch { /* ignore */ }
+    setTimeout(() => location.reload(), RECONNECT_DELAY_MS);
+  }
+} else {
+  try { sessionStorage.removeItem(RECONNECT_KEY); } catch { /* ignore */ }
+}
+
 for (const model of MODELS) {
   const opt = document.createElement("option");
   opt.value = opt.textContent = model;
@@ -3108,5 +3138,45 @@ syncConnectorFormType();
   inputEl?.addEventListener?.("focus", () => setTimeout(sync, 300));
   sync();
 })();
+
+// Auto-update: reload once when the server reports a newer build (never mid-stream or mid-draft).
+const UPDATE_MIN_GAP_MS = 15_000;
+const UPDATE_POLL_MS = 60_000;
+let lastUpdateCheck = 0;
+async function checkForUpdate({ force = false } = {}) {
+  if (!coreMode || !initialBuild) return false;
+  const now = Date.now();
+  if (!force && now - lastUpdateCheck < UPDATE_MIN_GAP_MS) return false;
+  lastUpdateCheck = now;
+  try {
+    const res = await fetch("/api/version", { cache: "no-store", credentials: "same-origin" });
+    if (!res.ok) return false;
+    const { version } = await res.json();
+    if (!version || version === initialBuild) return false;
+    if (current) return false; // streaming: retry on the next visibility change / poll
+    if (inputEl?.value?.trim()) return false; // keep the user's unsent draft
+    try {
+      if (sessionStorage.getItem(UPDATE_RELOAD_KEY) === version) return false; // at most once per version
+      sessionStorage.setItem(UPDATE_RELOAD_KEY, version);
+    } catch { /* sessionStorage unavailable: still reload once per page load */ }
+    location.reload();
+    return true;
+  } catch { return false; }
+}
+globalThis.__sydearCheckForUpdate = checkForUpdate;
+if (coreMode) {
+  globalThis.addEventListener?.("pageshow", async e => {
+    if (!e.persisted) return;
+    // Restored from bfcache: the page may be an old build or have stale data.
+    if (await checkForUpdate({ force: true })) return;
+    if (coreSyncActive() && !current) restoreActiveSession().catch(() => {});
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  });
+  setInterval(() => {
+    if (document.visibilityState === "visible") checkForUpdate({ force: true });
+  }, UPDATE_POLL_MS);
+}
 
 if (globalThis.document?.body?.dataset) globalThis.document.body.dataset.appReady = "1";

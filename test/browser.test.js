@@ -1628,3 +1628,81 @@ test("browser E2E: 402 insufficient_credits shows formal Thai error bubble with 
   assert.equal(info.label, "เติมเครดิตที่ SYDEAR Console");
   assert.equal(info.visible, true);
 });
+
+
+test("browser E2E: Core-served index.html carries versioned src/app.js?v=... and meta[name=sydear-build]",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { rmSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-build-"));
+  const runtime = await createCoreRuntime({
+    env: { SYDEAR_CORE_AUTH_MODE: "local", SYDEAR_CORE_MASTER_KEY: "88".repeat(32) },
+    dbPath: join(dir, "core.db"), startRoutines: false, buildVersion: "e2e-build-1",
+    log: { warn() {}, error() {} },
+  });
+  const port = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(async () => { proc.kill(); await runtime.close(); rmSync(dir, { recursive: true, force: true }); });
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.navigate", { url: "http://127.0.0.1:" + port + "/" });
+  await waitFor("document.body?.classList?.contains('core-mode') && document.body?.dataset?.appReady === '1'", "core-mode loaded");
+  assert.equal(await evaluate("document.querySelector('meta[name=sydear-build]')?.content"), "e2e-build-1");
+  assert.equal(await evaluate("document.querySelector('script[type=module]').getAttribute('src')"), "src/app.js?v=e2e-build-1");
+  assert.equal(await evaluate("document.querySelector('script[src*=sweetalert2]').getAttribute('src')"),
+    "src/vendor/sweetalert2.all.min.js?v=e2e-build-1");
+  assert.equal(await evaluate("fetch('/api/version', { cache: 'no-store' }).then(r => r.json()).then(j => j.version)"), "e2e-build-1");
+});
+
+test("browser E2E: newer /api/version reloads the page once (no loop); same version does not",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-update-"));
+  const runtime = await createCoreRuntime({
+    env: { SYDEAR_CORE_AUTH_MODE: "local", SYDEAR_CORE_MASTER_KEY: "99".repeat(32) },
+    dbPath: join(dir, "core.db"), startRoutines: false, buildVersion: "v1",
+    log: { warn() {}, error() {} },
+  });
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  // Thin proxy so the test can "deploy" a new version without restarting Core.
+  let advertised = "v1";
+  let versionHits = 0;
+  const proxy = createServer(async (req, res) => {
+    if (req.url === "/api/version") {
+      versionHits++;
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ version: advertised }));
+    }
+    const up = await fetch("http://127.0.0.1:" + corePort + req.url);
+    res.writeHead(up.status, Object.fromEntries(up.headers));
+    res.end(Buffer.from(await up.arrayBuffer()));
+  });
+  const proxyPort = await new Promise(resolve => proxy.listen(0, "127.0.0.1", () => resolve(proxy.address().port)));
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(async () => { proc.kill(); proxy.close(); await runtime.close(); rmSync(dir, { recursive: true, force: true }); });
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.navigate", { url: "http://127.0.0.1:" + proxyPort + "/" });
+  await waitFor("document.body?.dataset?.appReady === '1' && typeof window.__sydearCheckForUpdate === 'function'", "loaded");
+  await evaluate("window.__marker = 'old-page'");
+
+  assert.equal(await evaluate("window.__sydearCheckForUpdate({ force: true })"), false, "same version: no reload");
+  assert.equal(await evaluate("window.__marker"), "old-page");
+
+  // Never reload mid-stream: simulate an unsent draft keeping the page alive.
+  advertised = "v2";
+  await evaluate("document.getElementById('input').value = 'ร่างข้อความที่ยังไม่ส่ง'");
+  assert.equal(await evaluate("window.__sydearCheckForUpdate({ force: true })"), false, "draft defers reload");
+  assert.equal(await evaluate("window.__marker"), "old-page");
+  await evaluate("document.getElementById('input').value = ''");
+
+  await evaluate("window.__sydearCheckForUpdate({ force: true })");
+  await waitFor("window.__marker === undefined && document.body?.dataset?.appReady === '1' && typeof window.__sydearCheckForUpdate === 'function'", "reloaded");
+  assert.equal(await evaluate("sessionStorage.getItem('sydear-agent.reloaded-for-build')"), "v2");
+  // Page still stamped v1 by Core, server says v2: guard prevents a reload loop.
+  await evaluate("window.__marker2 = 'after-reload'");
+  assert.equal(await evaluate("window.__sydearCheckForUpdate({ force: true })"), false, "at most one reload per version");
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(await evaluate("window.__marker2"), "after-reload");
+  assert.ok(versionHits >= 3);
+});

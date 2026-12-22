@@ -377,6 +377,35 @@
     form#composer{gap:6px;padding:6px}
     .tool-media img{max-height:320px}
   }
+
+  /* SweetAlert2 · SYDEAR purple-white theme */
+  .permission-row{align-items:center}
+  .swal2-container{font-family:"Noto Sans Thai","Inter",system-ui,sans-serif;z-index:2000}
+  .swal2-popup.sydear-swal{border-radius:20px;padding:22px 20px 20px;width:min(92vw,420px);color:var(--text,#1F1B2E);
+    box-shadow:0 24px 60px rgba(76,29,149,.22);border:1px solid var(--lavender,#EDE9FE)}
+  .swal2-popup.sydear-swal .swal2-title{font-family:"Noto Sans Thai","Kanit",sans-serif;font-size:19px;font-weight:700;padding:8px 4px 0;line-height:1.45}
+  .swal2-popup.sydear-swal .swal2-html-container{font-size:14.5px;line-height:1.6;color:#4B4563;margin:10px 4px 0}
+  .swal2-popup.sydear-swal .swal2-icon{margin:8px auto 4px;transform:scale(.85)}
+  .swal2-popup.sydear-swal .swal2-icon.swal2-question{border-color:#C4B5FD;color:#6D28D9}
+  .swal2-popup.sydear-swal .swal2-actions{gap:8px;margin:18px 0 0;width:100%}
+  .swal2-popup.sydear-swal .swal2-styled{margin:0;border-radius:12px;font-family:inherit;font-size:14.5px;font-weight:600;padding:10px 16px;box-shadow:none;min-width:96px}
+  .swal2-popup.sydear-swal .swal2-styled:focus{box-shadow:0 0 0 3px rgba(124,58,237,.25)}
+  .swal2-popup.sydear-swal .swal2-confirm{background:linear-gradient(135deg,#7C3AED,#6D28D9);color:#fff}
+  .swal2-popup.sydear-swal .swal2-deny{background:#EDE9FE;color:#5B21B6}
+  .swal2-popup.sydear-swal .swal2-deny:hover{background:#DDD6FE}
+  .swal2-popup.sydear-swal .swal2-cancel{background:#F3F4F6;color:#4B5563}
+  .swal2-popup.sydear-swal .swal2-cancel:hover{background:#E5E7EB}
+  .swal2-popup.sydear-swal-danger .swal2-confirm{background:#BE123C;color:#fff}
+  .swal2-popup.sydear-swal .swal2-input{border-radius:12px;border:1px solid #DDD6FE;font-family:inherit;font-size:15px;box-shadow:none}
+  .swal2-popup.sydear-swal .swal2-input:focus{border-color:#7C3AED;box-shadow:0 0 0 3px rgba(124,58,237,.18)}
+  .sydear-swal-body p{margin:0 0 8px}
+  .sydear-swal-content{max-height:38vh;overflow:auto;text-align:left;white-space:pre-wrap;word-break:break-word;
+    background:#F7F6FB;border:1px solid #EDE9FE;border-radius:12px;padding:10px 12px;font-size:13.5px;color:#1F1B2E}
+  @media (max-width:480px){
+    .swal2-popup.sydear-swal{padding:18px 14px 16px}
+    .swal2-popup.sydear-swal .swal2-actions{flex-direction:column-reverse;align-items:stretch}
+    .swal2-popup.sydear-swal .swal2-styled{width:100%}
+  }
 </style>
 </head>
 <body>
@@ -513,6 +542,10 @@
       <button class="ghost" id="clearInstaboxKey" type="button">ลบคีย์เครื่อง</button>
       <button class="ghost" id="pauseCompute" type="button">พักการทำงาน</button>
     </div>
+    <div class="row permission-row">
+      <button class="ghost" id="resetToolPermissions" type="button" disabled>รีเซ็ตสิทธิ์การอนุญาตอัตโนมัติ</button>
+      <span class="pill" id="toolPermissionState" role="status">ยังไม่มีสิทธิ์ที่อนุญาตไว้ตลอดไป</span>
+    </div>
     <div><span class="pill" id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ไม่มีค่าใช้จ่ายด้านเครื่อง</span></div>
   </div></details>
 
@@ -597,6 +630,7 @@
   <div class="lightbox-bar"><a id="lightboxDownload" download="sydear-image.png">ดาวน์โหลดรูป</a><button id="lightboxCloseBtn" type="button">ปิด</button></div>
 </div>
 
+<script src="src/vendor/sweetalert2.all.min.js"></script>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>

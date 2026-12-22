@@ -21,6 +21,36 @@ const chromeBin = process.env.SYDEAR_BROWSER_TEST === "1"
 const MOCK = `
 window.__confirmTexts = []; window.__confirmResult = false; window.__gatewayBodies = [];
 window.confirm = text => { window.__confirmTexts.push(text); return window.__confirmResult; };
+// SweetAlert2 auto-answer for legacy flows: mirrors the old confirm() mock.
+// Set window.__swalReal = true to use the real SweetAlert2 popup instead.
+window.__swalShown = [];
+(() => {
+  let real;
+  const wrapped = function (opts = {}) {
+    const text = [opts.title, opts.text, opts.html && opts.html.textContent].filter(Boolean).join(String.fromCharCode(10));
+    window.__confirmTexts.push(text);
+    window.__swalShown.push({ title: opts.title, text: opts.text, deny: !!opts.showDenyButton });
+    if (opts.input) return Promise.resolve({ isConfirmed: !!window.__confirmResult, value: window.__promptResult ?? opts.inputValue });
+    if (opts.showDenyButton && window.__swalChoice) {
+      const c = window.__swalChoice; window.__swalChoice = null;
+      return Promise.resolve({ isConfirmed: c === 'once', isDenied: c === 'always', isDismissed: c === 'cancel' });
+    }
+    return Promise.resolve({ isConfirmed: !!window.__confirmResult, isDenied: false });
+  };
+  Object.defineProperty(window, 'Swal', {
+    configurable: true,
+    get() { return real; },
+    set(v) {
+      real = v;
+      if (v && typeof v.fire === 'function' && !v.__testWrapped) {
+        const orig = v.fire;
+        v.fire = function (...args) { return window.__swalReal ? orig.apply(this, args) : wrapped(args[0] || {}); };
+        v.__testWrapped = true;
+      }
+    },
+  });
+})();
+window.__marker = 'mock-installed';
 const realFetch = window.fetch.bind(window);
 window.fetch = async (url, opts = {}) => {
   const u = String(url);
@@ -134,7 +164,7 @@ test("real browser desktop+mobile, mock gateway/MCP, approve/reject/stop/reload"
       document.getElementById('composer').requestSubmit();`);
     await waitFor(`document.body.innerText.includes('ยกเลิกงานก่อนเรียก')`, "reject");
     assert.match(await evaluate("window.__confirmTexts.at(-1)"),
-      /demo-underscore\.invalid\/mcp/);
+      /อนุญาตให้เรียกใช้เครื่องมือภายนอก\?/);
     // approve
     await evaluate(`window.__confirmResult = true;
       document.getElementById('input').value = 'time again';
@@ -539,4 +569,123 @@ test("browser: attach image + text file, send, previews, lightbox; mobile layout
     await evaluate("document.querySelector('#attachTray .chip-x').click()");
     assert.equal(await evaluate("document.querySelectorAll('#attachTray .attach-chip').length"), 0);
   }
+});
+
+test("sweetalert2: real popup for tool approval — once / always / cancel on mobile 390px",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK + "\nwindow.__swalReal = true;" });
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "load");
+  assert.equal(await evaluate("typeof window.Swal === 'function' && typeof window.Swal.fire === 'function'"), true,
+    "SweetAlert2 served locally");
+  assert.equal((await fetch(base + "src/vendor/sweetalert2.all.min.js")).status, 200);
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('apiKey').value = 'mock-key';
+    document.getElementById('saveKey').click();
+    document.getElementById('serverName').value = 'demo_';
+    document.getElementById('serverUrl').value = 'https://demo-underscore.invalid/mcp';
+    document.getElementById('connect').click();
+  })()`);
+  await waitFor(`document.getElementById('status').textContent.includes('พบ 1')`, "mcp connect");
+  await evaluate(`document.getElementById('toggleSettings').click()`);
+  const ask = text => evaluate(`document.getElementById('input').value = '${text}';
+    document.getElementById('composer').requestSubmit();`);
+  const popupOpen = `!!document.querySelector('.swal2-popup.swal2-show') || !!document.querySelector('.swal2-popup')`;
+  const successes = `window.__gatewayBodies.filter(b => b.messages.at(-1).role === 'tool').length`;
+
+  // cancel
+  await ask("time one");
+  await waitFor(popupOpen, "approval popup");
+  assert.equal(await evaluate("window.__confirmTexts.length"), 0, "no native confirm() used");
+  assert.equal(await evaluate("document.querySelector('.swal2-title').textContent"), "อนุญาตให้เรียกใช้เครื่องมือภายนอก?");
+  const popupText = await evaluate("document.querySelector('.swal2-popup').innerText");
+  assert.doesNotMatch(popupText, /\{"|":|ผลลัพธ์จะส่งกลับ/);
+  assert.deepEqual(JSON.parse(await evaluate(
+    "JSON.stringify(['.swal2-confirm', '.swal2-deny', '.swal2-cancel'].map(s => document.querySelector(s).textContent))") ),
+    ["อนุญาตครั้งเดียว", "อนุญาตตลอดไป", "ยกเลิก"]);
+  const box = JSON.parse(await evaluate("JSON.stringify(document.querySelector('.swal2-popup').getBoundingClientRect())"));
+  assert.ok(box.left >= 0 && box.right <= 390 + 1, "popup fits mobile width " + JSON.stringify(box));
+  assert.match(await evaluate("getComputedStyle(document.querySelector('.swal2-popup')).borderRadius"), /20px/);
+  assert.match(await evaluate("getComputedStyle(document.querySelector('.swal2-popup')).fontFamily"), /Noto Sans Thai/);
+  const denyBg = await evaluate("getComputedStyle(document.querySelector('.swal2-deny')).backgroundColor");
+  assert.equal(denyBg, "rgb(237, 233, 254)", "deny button is soft purple, not red");
+  await evaluate("document.querySelector('.swal2-cancel').click()");
+  await waitFor(`document.body.innerText.includes('ยกเลิกงานก่อนเรียก')`, "cancel denies");
+  await waitFor(`!document.querySelector('.swal2-popup')`, "popup closed after cancel");
+  assert.equal(await evaluate(successes), 0);
+
+  // allow once: approved, but not remembered
+  await ask("time two");
+  await waitFor(popupOpen, "approval popup again");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor(`document.body.innerText.includes('mock success')`, "once approved");
+  assert.equal(await evaluate("localStorage.getItem('sydear_tool_allow_always_v1')"), null);
+
+  // allow always: remembered for this MCP server
+  await ask("time three");
+  await waitFor(popupOpen, "approval popup third");
+  await evaluate("document.querySelector('.swal2-deny').click()");
+  await waitFor(`${successes} >= 2`, "always approved");
+  assert.match(await evaluate("localStorage.getItem('sydear_tool_allow_always_v1')"), /mcp:demo_/);
+
+  // next call skips the popup
+  await ask("time four");
+  await waitFor(`${successes} >= 3`, "auto-approved after always");
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal(await evaluate("!!document.querySelector('.swal2-popup')"), false, "no popup after allow always");
+
+  // settings: permission count + reset
+  await evaluate("document.getElementById('toggleSettings').click()");
+  assert.equal(await evaluate("document.getElementById('resetToolPermissions').disabled"), false);
+  assert.match(await evaluate("document.getElementById('toolPermissionState').textContent"), /1 รายการ/);
+  await evaluate("document.getElementById('resetToolPermissions').click()");
+  await waitFor(popupOpen, "reset confirm popup");
+  assert.equal(await evaluate("document.querySelector('.swal2-confirm').textContent"), "รีเซ็ต");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor(`document.getElementById('resetToolPermissions').disabled`, "reset done");
+  assert.equal(await evaluate("localStorage.getItem('sydear_tool_allow_always_v1')"), null);
+  await evaluate("document.getElementById('toggleSettings').click()");
+
+  // after reset it asks again; a normal delete confirmation also uses SweetAlert2
+  await ask("time five");
+  await waitFor(popupOpen, "asks again after reset");
+  await evaluate("document.querySelector('.swal2-cancel').click()");
+  await waitFor(`!document.querySelector('.swal2-popup')`, "closed");
+});
+
+test("sweetalert2: destructive delete confirmation uses SweetAlert2 warning popup",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK + "\nwindow.__swalReal = true;" });
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "load");
+  await evaluate(`localStorage.setItem('sydear-agent.instabox-key', 'ibk_test')`);
+  await evaluate(`document.getElementById('toggleSettings').click();
+    document.getElementById('clearInstaboxKey').click();`);
+  await waitFor(`!!document.querySelector('.swal2-popup')`, "delete confirm popup");
+  assert.equal(await evaluate("window.__confirmTexts.length"), 0, "no native confirm");
+  assert.equal(await evaluate("document.querySelector('.swal2-title').textContent"), "ลบคีย์เครื่องทำงานที่บันทึกไว้?");
+  assert.equal(await evaluate("document.querySelector('.swal2-confirm').textContent"), "ลบ");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.swal2-confirm')).backgroundColor"), "rgb(190, 18, 60)");
+  await evaluate("document.querySelector('.swal2-cancel').click()");
+  await waitFor(`!document.querySelector('.swal2-popup')`, "closed");
+  assert.equal(await evaluate("localStorage.getItem('sydear-agent.instabox-key')"), "ibk_test", "cancel keeps key");
 });

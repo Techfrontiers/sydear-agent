@@ -20,6 +20,9 @@ import { migrateLegacyMemory, saveLegacyMemory } from "./legacy-migration.js";
 import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from "./core-client.js";
 import { renderMarkdownInto, copyButton } from "./markdown.js";
 import {
+  approveTool, confirmDialog, confirmWithContent, promptDialog, readAllowAlways, resetAllowAlways,
+} from "./dialogs.js";
+import {
   MAX_ATTACHMENTS, MAX_IMAGE_DIMENSION, MAX_IMAGE_SOURCE_BYTES, MAX_TEXT_FILE_BYTES, IMAGE_TARGET_CHARS,
   buildUserContent, classifyFile, contentHasImages, contentImages, contentText, decodeTextBytes,
   bytesToBase64, formatBytes, friendlyVisionError, isSafeImageDataUrl, safeFileName, sanitizeMedia, truncateTextFile,
@@ -220,7 +223,7 @@ if (coreMode && coreBoot.authenticated) {
   }
 }
 
-$("saveAdvanced")?.addEventListener("click", () => {
+$("saveAdvanced")?.addEventListener("click", async () => {
   const enabled = $("customProvider").checked;
   const url = $("customBaseUrl").value.trim();
   const key = $("customKey").value.trim();
@@ -234,8 +237,7 @@ $("saveAdvanced")?.addEventListener("click", () => {
   }
   try {
     const origin = originOf(url);
-    if (!confirm("ยืนยันการใช้ปลายทางนี้ก่อนใช้งานครั้งแรก?\n" + origin +
-      "\nคีย์จะถูกส่งไปยังโดเมนนี้เท่านั้น และจะไม่ถูกส่งตามการเปลี่ยนเส้นทางไปยังโดเมนอื่น")) return;
+    if (!await confirmDialog({ title: "ยืนยันการใช้ปลายทางนี้?", text: origin })) return;
     localStorage.setItem(CUSTOM_URL_STORAGE, url);
     if (key) localStorage.setItem(CUSTOM_KEY_STORAGE, key);
     localStorage.setItem(CUSTOM_ORIGIN_STORAGE, origin);
@@ -296,7 +298,7 @@ $("pauseCompute")?.addEventListener("click", async () => {
     renderComputeState("ยังไม่ได้เชื่อมต่อเครื่อง");
     return;
   }
-  if (!confirm("ยืนยันการพักการทำงานเครื่อง InstaBox?")) return;
+  if (!await confirmDialog({ title: "ยืนยันการพักการทำงานเครื่อง InstaBox?", icon: "warning", confirmText: "ยืนยัน" })) return;
   try { renderComputeState((await currentCompute().pause()).detail || "พักแล้ว"); }
   catch (err) { renderComputeState(err.message); }
 });
@@ -312,12 +314,14 @@ $("issueKey")?.addEventListener("click", async () => {
 });
 $("clearSydearKey")?.addEventListener("click", async () => {
   if (!coreMode) return;
+  if (!await confirmDialog({ title: "ลบคีย์ SYDEAR ที่บันทึกไว้?", text: "ท่านจะต้องกรอกหรือออกคีย์ใหม่ก่อนใช้งานครั้งถัดไป", icon: "warning", confirmText: "ลบ", danger: true })) return;
   try {
     coreSettings = await coreClient.saveSettings({ clearSydearKey: true });
     renderCoreSettings();
   } catch (err) { keyStateEl.textContent = err.message; }
 });
 $("clearInstaboxKey")?.addEventListener("click", async () => {
+  if (!await confirmDialog({ title: "ลบคีย์เครื่องทำงานที่บันทึกไว้?", text: "เครื่องทำงานจะถูกตัดการเชื่อมต่อจนกว่าจะบันทึกคีย์ใหม่", icon: "warning", confirmText: "ลบ", danger: true })) return;
   if (coreMode) {
     try {
       coreSettings = await coreClient.saveSettings({ clearInstaboxKey: true });
@@ -343,6 +347,7 @@ $("saveTelegram")?.addEventListener("click", async () => {
 });
 $("clearTelegramToken")?.addEventListener("click", async () => {
   if (!coreMode) return;
+  if (!await confirmDialog({ title: "ลบโทเคนบอท Telegram?", text: "บอท Telegram จะหยุดทำงานจนกว่าจะบันทึกโทเคนใหม่", icon: "warning", confirmText: "ลบ", danger: true })) return;
   try {
     coreSettings = await coreClient.saveSettings({ clearTelegramToken: true, telegramEnabled: false });
     renderCoreSettings();
@@ -562,13 +567,13 @@ async function renderMemories({ ownAction = false } = {}) {
     const editBtn = document.createElement("button");
     editBtn.type = "button"; editBtn.textContent = "แก้ไข";
     editBtn.onclick = async () => {
-      const text = prompt("แก้ไขความจำ", memory.text);
+      const text = await promptDialog({ title: "แก้ไขความจำ", value: memory.text });
       if (text) { await memories.update(memory.id, text); announceMemoryChange(); await renderMemories({ ownAction: true }); }
     };
     const removeBtn = document.createElement("button");
     removeBtn.type = "button"; removeBtn.textContent = "ลบความจำ";
     removeBtn.onclick = async () => {
-      if (!confirm("ลบความจำนี้?\nลบเฉพาะความจำระยะยาว ประวัติแชทในห้องสนทนาจะไม่ถูกลบ")) return;
+      if (!await confirmDialog({ title: "ลบความจำนี้?", text: "ลบเฉพาะความจำระยะยาว ประวัติแชทจะยังคงอยู่", icon: "warning", confirmText: "ลบ", danger: true })) return;
       await memories.remove(memory.id); announceMemoryChange(); await renderMemories({ ownAction: true });
     };
     row.append(toggleBox, label, editBtn, removeBtn);
@@ -639,7 +644,7 @@ $("addMemory").onclick = async () => {
 $("migrateMemory").onclick = async () => {
   const legacy = localStorage.getItem(memoryKey) || "";
   if (!legacy) { $("saved").textContent = "ไม่มีความจำเดิมให้ย้าย"; return; }
-  if (!confirm("ย้ายความจำเดิมเข้ารายการความจำ แล้วลบต้นฉบับ?")) return;
+  if (!await confirmDialog({ title: "ย้ายความจำเดิมเข้ารายการความจำ?", text: "ต้นฉบับของความจำเดิมจะถูกลบหลังย้ายเสร็จ", confirmText: "ยืนยัน" })) return;
   try {
     // Locked, snapshot-checked migration: a concurrent tab edit is
     // never deleted with the source (P1-04).
@@ -698,13 +703,13 @@ async function renderSessions() {
     const rename = document.createElement("button");
     rename.type = "button"; rename.textContent = "เปลี่ยนชื่อ";
     rename.onclick = async () => {
-      const title = prompt("ชื่อห้องสนทนา", session.title);
+      const title = await promptDialog({ title: "ชื่อห้องสนทนา", value: session.title });
       if (title) { await sessions.rename(session.id, title); renderSessions(); }
     };
     const remove = document.createElement("button");
     remove.type = "button"; remove.textContent = "ลบห้อง";
     remove.onclick = async () => {
-      if (!confirm("ลบห้องสนทนานี้และประวัติทั้งหมด?\nลบเฉพาะประวัติแชท ความจำระยะยาวจะไม่ถูกลบ")) return;
+      if (!await confirmDialog({ title: "ลบห้องสนทนานี้และประวัติทั้งหมด?", text: "ลบเฉพาะประวัติแชท ความจำระยะยาวจะยังคงอยู่", icon: "warning", confirmText: "ลบ", danger: true })) return;
       await sessions.remove(session.id);
       if (activeSessionId === session.id) { activeSessionId = null; history.length = 0; clearChat(); }
       renderSessions();
@@ -762,7 +767,7 @@ $("composer").onsubmit = async e => {
     try { origin = originOf(providerSettings.baseUrl); }
     catch (err) { addMessage("error", err.message); return; }
     if (providerSettings.confirmedOrigin !== origin) {
-      if (!confirm("ยืนยันการส่งข้อมูลไปยังปลายทางนี้?\n" + origin)) return;
+      if (!await confirmDialog({ title: "ยืนยันการส่งข้อมูลไปยังปลายทางนี้?", text: origin })) return;
       localStorage.setItem(CUSTOM_ORIGIN_STORAGE, origin);
     }
   }
@@ -792,7 +797,7 @@ $("composer").onsubmit = async e => {
     const compute = currentCompute();
     registerComputeTools(registry, compute, { timeoutMs: timeouts.toolMs });
     const candidate = memoryCandidate(text);
-    if (candidate && confirm("บันทึกความจำนี้ไหม?\n" + candidate)) {
+    if (candidate && await confirmWithContent({ title: "บันทึกความจำนี้ไหม?", content: candidate, confirmText: "บันทึก" })) {
       const before = await buildContext({
         memories, query: text, legacyText: localStorage.getItem(memoryKey) || "" });
       const hadUnseen = memoryReview.needsConfirmation(before, text);
@@ -821,8 +826,12 @@ $("composer").onsubmit = async e => {
       confirm: async built => {
         $("memoryPreview").textContent = built.previewText;
         renderMemoryIndicator(built);
-        return confirm("ความจำที่จะส่งให้โมเดลยังไม่ได้ตรวจ หรือเปลี่ยนไปจากที่ตรวจไว้ (อาจแก้จากแท็บอื่น)\n" +
-          "ความจำที่จะส่งให้โมเดลตอนนี้:\n" + built.previewText + "\nส่งข้อความตามนี้ไหม?");
+        return confirmWithContent({
+          title: "ยืนยันความจำที่จะส่งให้โมเดล?",
+          text: "ความจำที่จะส่งให้โมเดลยังไม่ได้ตรวจ หรือเปลี่ยนไปจากที่ตรวจไว้ (อาจแก้จากแท็บอื่น)",
+          content: built.previewText,
+          confirmText: "ส่งข้อความ",
+        });
       },
       // Invoked synchronously after the final exact-content
       // revalidation, so the gateway request that leaves carries
@@ -855,18 +864,14 @@ $("composer").onsubmit = async e => {
           }
           return result;
         },
-        approve: (name, args, descriptor) => {
+        approve: async (name, args, descriptor) => {
           if (descriptor?.kind === "local") return true;
           if (descriptor?.kind === "compute") {
             if (descriptor.readOnly) return true;
-            return confirm("อนุญาตให้เครื่องทำงานนี้?\nผู้ให้บริการ: " + descriptor.serverName +
-              "\nเครื่องมือ: " + name + "\n" + args +
-              "\nผลลัพธ์จะส่งกลับให้โมเดล และคีย์เครื่องจะไม่ถูกส่งเข้า prompt");
+            const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
           }
           if (!descriptor?.endpoint) return false;
-          return confirm("อนุญาตให้ส่งข้อมูลนี้และเรียกเครื่องมือ?\nปลายทาง: " + descriptor.endpoint +
-            "\nเซิร์ฟเวอร์: " + descriptor.serverName + "\nเครื่องมือ: " + name + "\n" + args +
-            "\nผลลัพธ์จะส่งกลับให้โมเดล");
+          const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
         },
         onTool: (name, info) => {
           const card = addMessage("assistant", "เรียกเครื่องมือ · " + name);
@@ -972,6 +977,30 @@ globalThis.addEventListener?.("keydown", event => {
 });
 
 let toastTimer;
+function renderToolPermissions() {
+  const count = readAllowAlways().length;
+  const btn = $("resetToolPermissions"), state = $("toolPermissionState");
+  if (btn) btn.disabled = count === 0;
+  if (state) state.textContent = count
+    ? "อนุญาตอัตโนมัติไว้ " + count + " รายการ"
+    : "ยังไม่มีสิทธิ์ที่อนุญาตไว้ตลอดไป";
+}
+$("resetToolPermissions")?.addEventListener("click", async () => {
+  if (!readAllowAlways().length) return;
+  if (!await confirmDialog({
+    title: "รีเซ็ตสิทธิ์การอนุญาตอัตโนมัติ?",
+    text: "ระบบจะขออนุญาตอีกครั้งเมื่อผู้ช่วย AI ต้องการใช้เครื่องทำงานหรือเครื่องมือภายนอก",
+    icon: "warning", confirmText: "รีเซ็ต",
+  })) return;
+  resetAllowAlways();
+  renderToolPermissions();
+  showToast("รีเซ็ตสิทธิ์การอนุญาตอัตโนมัติแล้ว");
+});
+globalThis.addEventListener?.("storage", event => {
+  if (!event.key || event.key === "sydear_tool_allow_always_v1") renderToolPermissions();
+});
+renderToolPermissions();
+
 function showToast(text) {
   const toast = $("toast");
   if (!toast || !text) return;

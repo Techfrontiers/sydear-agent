@@ -327,15 +327,18 @@ test("P2-03 context revision tracks add/edit/delete/disable/scope/legacy", async
   void work;
 });
 
-test("P2-03 typing a new query with unchanged memory state needs no confirmation", async () => {
+// Final Verification changed this expectation: the preview for
+// "สวัสดี" showed no memory, so a new query selecting unseen memory
+// must confirm even though underlying state is unchanged.
+test("P2-03 typing a new query selecting unseen memory needs confirmation", async () => {
   const store = await createMemoryStorage().init();
   const mm = createMemoryManager(store, { owner: "alice" });
   await mm.add("ฉันชื่อไซเดียร์", { confirmed: true });
   const snap = previewSnapshot(
     await buildContext({ memories: mm, query: "สวัสดี" }), "สวัสดี");
   const built = await buildContext({ memories: mm, query: "ฉันชื่ออะไร" });
-  assert.equal(needsMemoryConfirmation(snap, built, "ฉันชื่ออะไร"), false,
-    "same underlying state the user already saw");
+  assert.equal(needsMemoryConfirmation(snap, built, "ฉันชื่ออะไร"), true,
+    "sent set differs from the reviewed preview, state unchanged or not");
   assert.equal(needsMemoryConfirmation(null, built, "ฉันชื่ออะไร"), true,
     "no preview ever shown: confirm before sending memory");
 });

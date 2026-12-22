@@ -5,22 +5,15 @@
 // the same path (and shown in the preview), deduplicated against
 // migrated memory records.
 //
-// P2-03: every build carries two revisions.
-// - stateRevision: the whole underlying memory state (all records +
-//   legacy text), independent of query. Typing never changes it; a
-//   change in another tab always does.
-// - sentRevision: exactly the memory text that will be sent.
-// The UI snapshots the preview it showed; before sending it rebuilds
-// and asks for confirmation if the state changed AND the sent set is
-// no longer the one the user saw. Unseen memory is never sent silently,
-// and deleted/disabled memory is absent from the fresh build.
-
-function hash(text) {
-  let h = 5381;
-  for (let i = 0; i < text.length; i++)
-    h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
-  return h.toString(16);
-}
+// P2-03 / Final Verification: approval is bound to the EXACT memory
+// text that will be sent, compared directly — never to a short hash
+// (32-bit revision hashes can collide) and never to UI state alone.
+// stateRevision/sentRevision are exact content strings kept for
+// change detection and diagnostics. A query or scope change that
+// selects memory the user has not reviewed changes the sent text,
+// so it requires confirmation even when the underlying state is
+// unchanged. Unseen memory is never sent silently, and
+// deleted/disabled memory is absent from a fresh build.
 
 export async function buildContext({
   memories, query, legacyText = "", scopes = ["personal"],
@@ -39,10 +32,10 @@ export async function buildContext({
     ...legacyLines.map(line => "- " + line + " (ความจำเดิม)"),
     ...ctx.memories.map(m => "- " + m.text),
   ];
-  const stateRevision = hash(JSON.stringify([
+  const stateRevision = JSON.stringify([
     all.map(m => [m.id, m.text, m.enabled, m.scope || "personal", m.updatedAt || 0]),
     String(legacyText || ""),
-  ]));
+  ]);
   return {
     memories: ctx.memories,
     legacyLines,
@@ -50,7 +43,8 @@ export async function buildContext({
     system: baseSystem + skillsPrompt + memoryText,
     previewText: previewLines.length ? previewLines.join("\n") : "ไม่มี",
     stateRevision,
-    sentRevision: hash(scopes.join(",") + "\0" + memoryText),
+    sentRevision: scopes.join(",") + "\0" + memoryText,
+    sentText: memoryText,
   };
 }
 
@@ -60,16 +54,20 @@ export function previewSnapshot(built, query) {
     previewText: built.previewText,
     stateRevision: built.stateRevision,
     sentRevision: built.sentRevision,
+    sentText: built.sentText ?? built.memoryText,
   };
 }
 
-// True when sending `built` would include (or drop) memory the user
-// has not seen in the preview snapshot. Same underlying state as the
-// preview never needs confirmation, even for a newly typed query.
+// True when sending `built` would include (or drop) memory text the
+// user has not reviewed. Exact sent-content comparison: a query or
+// scope change selecting unseen memory requires confirmation even
+// with unchanged underlying state, and identical hashes with
+// different content can never approve each other.
 export function needsMemoryConfirmation(snapshot, built, query) {
   if (!snapshot) return Boolean(built.memoryText);
-  if (snapshot.stateRevision === built.stateRevision) return false;
-  return snapshot.sentRevision !== built.sentRevision;
+  const reviewedText = snapshot.sentText ?? null;
+  if (reviewedText === null) return Boolean(built.memoryText);
+  return reviewedText !== built.memoryText;
 }
 
 // P1-07: latest memory state is NOT user-reviewed state. Rendering a
@@ -106,34 +104,54 @@ export function createMemoryReviewState() {
   };
 }
 
-// P1-08: approval is bound to a memory revision, never to a stale
-// snapshot. After the user confirms, context is rebuilt from the
-// latest state before any gateway request; if the revision changed
-// while the dialog was open and the sent set differs from what was
-// approved, that approval is void and the fresh set is confirmed
-// again. No lock is held while waiting for the user. A round cap
-// prevents an infinite confirmation loop under constant churn;
-// exhausting it approves nothing (caller sends no request).
+// P1-08: approval is bound to the exact sent content, never to a
+// stale snapshot. After the user confirms, context is rebuilt; a
+// final rebuild immediately before dispatch revalidates once more,
+// so a change after revalidation but before the gateway request
+// voids the approval and the fresh set is confirmed again. When a
+// dispatch callback is given it is invoked synchronously after the
+// final exact-content check, with no await in between, so the
+// request that leaves is the content that was just verified. No
+// lock is held while waiting for the user. A round cap prevents an
+// infinite confirmation loop; exhausting it approves nothing and
+// dispatch is never called.
 export async function resolveMemoryApproval({
-  review, build, confirm, query = "", maxRounds = 5,
+  review, build, confirm, query = "", maxRounds = 5, dispatch = null,
 }) {
   let built = await build();
   review.noteLatest(built, query);
-  if (!review.needsConfirmation(built, query))
-    return { approved: true, built, rounds: 0 };
-  for (let round = 1; round <= maxRounds; round++) {
-    const ok = await confirm(built);
-    if (!ok) return { approved: false, built, rounds: round };
-    const approvedSent = built.sentRevision;
-    const rebuilt = await build();
-    review.noteLatest(rebuilt, query);
-    if (rebuilt.sentRevision === approvedSent) {
-      // Unchanged, or only irrelevant state changed: the sent set is
-      // exactly what the user approved.
-      review.markReviewed(rebuilt, query);
-      return { approved: true, built: rebuilt, rounds: round };
+  let forceConfirm = false; // sent set changed after an approval
+  for (let round = 0; round <= maxRounds; round++) {
+    if (forceConfirm || review.needsConfirmation(built, query)) {
+      if (round === maxRounds)
+        return { approved: false, built, rounds: round, exhausted: true };
+      const ok = await confirm(built);
+      if (!ok) return { approved: false, built, rounds: round + 1 };
+      const approvedText = built.memoryText;
+      const rebuilt = await build();
+      review.noteLatest(rebuilt, query);
+      if (rebuilt.memoryText !== approvedText) {
+        built = rebuilt; // stale approval void; confirm fresh set
+        forceConfirm = true;
+        continue;
+      }
+      built = rebuilt;
+      forceConfirm = false;
     }
-    built = rebuilt; // stale approval void; confirm the fresh set
+    // Final revalidation at the dispatch boundary.
+    const final = await build();
+    review.noteLatest(final, query);
+    if (final.memoryText !== built.memoryText) {
+      built = final; // changed after revalidation; re-confirm
+      forceConfirm = true;
+      continue;
+    }
+    review.markReviewed(final, query);
+    if (dispatch) {
+      const dispatched = dispatch(final);
+      return { approved: true, built: final, rounds: round, dispatched };
+    }
+    return { approved: true, built: final, rounds: round };
   }
   return { approved: false, built, rounds: maxRounds, exhausted: true };
 }

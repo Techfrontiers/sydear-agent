@@ -7,8 +7,8 @@ import { ToolRegistry } from "../src/tools.js";
 import { createSessionManager } from "../src/sessions.js";
 
 export function createBot(env, request = fetch, chat = streamChat, store = null) {
-  const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner, SYDEAR_API_KEY: apiKey,
-    SYDEAR_MODEL: model = MODELS[0] } = env;
+  const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner,
+    SYDEAR_API_KEY: apiKey, SYDEAR_MODEL: model = MODELS[0] } = env;
   if (!token || !apiKey || !/^[1-9]\d*$/.test(owner) || !MODELS.includes(model))
     throw new Error("Check TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, SYDEAR_API_KEY and SYDEAR_MODEL");
   const registry = new ToolRegistry();
@@ -20,15 +20,28 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
   const persist = env.SYDEAR_PERSIST_HISTORY === "1" && store;
   const sessions = persist
     ? createSessionManager(store, { owner: "telegram:" + owner, channel: "telegram" }) : null;
+  const metaOwner = "telegram:" + owner;
   let sessionId = null, loaded = false;
+  // Deduplication lives outside the session: /reset must never make an
+  // old update processable again (Stage 2.4 P2-02).
+  const processedRam = new Set();
+  const trimHistory = () => {
+    while (history.length > 40) {
+      const next = history.findIndex((m, i) => i > 0 && m.role === "user");
+      if (next < 0) break;
+      history.splice(0, next);
+    }
+  };
   async function ensureLoaded() {
-    if (!persist || loaded) return;
+    if (loaded) return;
     loaded = true;
+    if (!persist) return;
     const rows = await sessions.list();
     const session = rows[0] || await sessions.create("Telegram");
     sessionId = session.id;
     history.push(...await sessions.history(sessionId));
-    const saved = await store.get("meta", "telegram:" + owner, "offset");
+    trimHistory(); // same context cap after restart as during runtime
+    const saved = await store.get("meta", metaOwner, "offset");
     if (saved?.offset) offset = saved.offset;
   }
   async function api(method, body) {
@@ -41,23 +54,57 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
     if (!data.ok) throw new Error("Telegram request failed");
     return data.result;
   }
-  async function handle(message) {
+  // Claim an update BEFORE any side effect. States: processing -> done.
+  // A replay that finds "processing" means a previous attempt crashed or
+  // its send result is unconfirmed: never auto-retry the side effect.
+  async function claim(updateId) {
+    if (updateId === undefined) return "claimed";
+    if (!persist) {
+      if (processedRam.has(updateId)) return "duplicate";
+      processedRam.add(updateId);
+      return "claimed";
+    }
+    return store.transaction(async tx => {
+      const id = "processed-" + updateId;
+      const existing = await tx.get("meta", metaOwner, id);
+      if (existing) return existing.status === "done" ? "duplicate" : "unconfirmed";
+      await tx.put("meta", metaOwner, id, { status: "processing", at: Date.now() });
+      return "claimed";
+    });
+  }
+  async function markDone(updateId) {
+    if (updateId === undefined || !persist) return;
+    await store.put("meta", metaOwner, "processed-" + updateId,
+      { status: "done", at: Date.now() });
+  }
+  async function handle(update) {
+    const message = update?.message;
+    const updateId = update?.update_id;
+    await ensureLoaded();
+    const state = await claim(updateId);
+    if (state !== "claimed") return; // duplicate or unconfirmed: no retry
     if (message?.chat?.type !== "private" || String(message.from?.id) !== owner ||
-        String(message.chat.id) !== owner || !message.text?.trim()) return;
+        String(message.chat.id) !== owner || !message.text?.trim()) {
+      await markDone(updateId);
+      return;
+    }
     const text = message.text.trim();
     const send = text => api("sendMessage", { chat_id: owner, text });
-    await ensureLoaded();
-    if (persist && sessionId && message.update_id !== undefined &&
-        await sessions.hasTurn(sessionId, "update-" + message.update_id)) return;
     if (text === "/reset") {
       history.length = 0;
       if (persist && sessionId) {
         await sessions.remove(sessionId);
         sessionId = (await sessions.create("Telegram")).id;
       }
-      return send("ล้างประวัติแล้ว");
+      await send("ล้างประวัติแล้ว");
+      await markDone(updateId);
+      return;
     }
-    if (text === "/start") return send("SYDEAR พร้อมแล้ว ลองถามเวลาโลก หรือใช้ /reset เพื่อล้างประวัติ");
+    if (text === "/start") {
+      await send("SYDEAR พร้อมแล้ว ลองถามเวลาโลก หรือใช้ /reset เพื่อล้างประวัติ");
+      await markDone(updateId);
+      return;
+    }
     let answer;
     const historyBefore = history.length;
     try {
@@ -68,25 +115,33 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
       });
       answer = result.content;
       if (persist && sessionId)
-        await sessions.appendTurn(sessionId, "update-" + (message.update_id ?? Date.now()),
+        await sessions.appendTurn(sessionId, "update-" + (updateId ?? Date.now()),
           history.slice(historyBefore));
-      while (history.length > 40) {
-        const next = history.findIndex((m, i) => i > 0 && m.role === "user");
-        if (next < 0) break;
-        history.splice(0, next);
-      }
+      trimHistory();
     } catch {
-      return send("ทำงานไม่สำเร็จ ลองตรวจคีย์ เครดิต หรือโมเดล");
+      // Model/tool failure: no answer was sent yet, error notice is the
+      // only side effect. If even that send fails, the claim stays
+      // "processing" and a replay will not retry it automatically.
+      await send("ทำงานไม่สำเร็จ ลองตรวจคีย์ เครดิต หรือโมเดล");
+      await markDone(updateId);
+      return;
     }
     const chars = Array.from(answer);
-    for (let i = 0; i < chars.length; i += 3500) await send(chars.slice(i, i + 3500).join(""));
+    for (let i = 0; i < chars.length; i += 3500)
+      await send(chars.slice(i, i + 3500).join(""));
+    await markDone(updateId);
   }
   return async function poll() {
+    // Persistent state (offset/history/session) loads BEFORE the first
+    // getUpdates, so a restart never re-requests from offset 0.
+    await ensureLoaded();
     const updates = await api("getUpdates", { offset, timeout: 25, allowed_updates: ["message"] });
     for (const update of updates) {
+      await handle(update);
+      // Offset advances only AFTER the update is fully handled (or
+      // safely claimed as unconfirmed), never before processing.
       offset = update.update_id + 1;
-      if (persist) await store.put("meta", "telegram:" + owner, "offset", { offset });
-      await handle(update.message ? { ...update.message, update_id: update.update_id } : update.message);
+      if (persist) await store.put("meta", metaOwner, "offset", { offset });
     }
   };
 }

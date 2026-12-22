@@ -1,0 +1,147 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWebServer } from "../scripts/serve-web.mjs";
+
+// Real Chromium via CDP, no extra dependencies. Skipped where no browser exists
+// (CI unit job); run locally with CHROME_BIN set or Playwright's chromium cache.
+const candidates = [process.env.CHROME_BIN,
+  `${process.env.HOME}/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell`,
+  `${process.env.HOME}/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome`,
+  "/usr/bin/chromium", "/usr/bin/google-chrome"].filter(Boolean);
+const chromeBin = candidates.find(p => existsSync(p));
+
+const MOCK = `
+window.__confirmTexts = []; window.__confirmResult = false; window.__gatewayBodies = [];
+window.confirm = text => { window.__confirmTexts.push(text); return window.__confirmResult; };
+const realFetch = window.fetch.bind(window);
+window.fetch = async (url, opts = {}) => {
+  const u = String(url);
+  if (u.includes("demo-underscore.invalid")) {
+    const data = JSON.parse(opts.body);
+    if (!data.id) return new Response(null, { status: 202 });
+    const result = data.method === "initialize" ? { protocolVersion: "2025-03-26" }
+      : data.method === "tools/list"
+        ? { tools: [{ name: "now", inputSchema: { type: "object" } }] }
+        : { content: [{ type: "text", text: "noon" }] };
+    return Response.json({ id: data.id, result });
+  }
+  if (u.includes("sydear.space/v1/chat/completions")) {
+    const data = JSON.parse(opts.body);
+    window.__gatewayBodies.push(data);
+    const last = data.messages.at(-1);
+    if (last.content?.includes("STALL")) {
+      const stream = new ReadableStream({ start(c) {
+        c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\\n\\n'));
+        opts.signal?.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError")));
+      }});
+      return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+    }
+    const delta = last.role === "tool" ? { content: "mock success" }
+      : { tool_calls: [{ index: 0, id: "t1", function: { name: "demo___now", arguments: "{}" } }] };
+    return new Response("data: " + JSON.stringify({ choices: [{ delta }] }) +
+      "\\n\\ndata: [DONE]\\n", { headers: { "Content-Type": "text/event-stream" } });
+  }
+  return realFetch(url, opts);
+};`;
+
+async function launch() {
+  const dir = mkdtempSync(join(tmpdir(), "sydear-chrome-"));
+  const proc = spawn(chromeBin, ["--headless", "--no-sandbox", "--disable-gpu",
+    `--user-data-dir=${dir}`, "--remote-debugging-port=0", "about:blank"],
+    { stdio: ["ignore", "ignore", "pipe"] });
+  let port;
+  for (let i = 0; i < 100 && !port; i++) {
+    try { port = readFileSync(join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]; }
+    catch { await new Promise(r => setTimeout(r, 100)); }
+  }
+  assert.ok(port, "chromium DevTools port");
+  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,
+    { method: "PUT" })).json();
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let id = 0; const pending = new Map();
+  ws.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+  };
+  const send = (method, params = {}) => new Promise(resolve => {
+    const mid = ++id; pending.set(mid, resolve);
+    ws.send(JSON.stringify({ id: mid, method, params }));
+  });
+  const evaluate = async expression => {
+    const msg = await send("Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true });
+    if (msg.result?.exceptionDetails)
+      throw new Error(msg.result.exceptionDetails.exception?.description || "evaluate failed");
+    return msg.result?.result?.value;
+  };
+  const waitFor = async (expression, label) => {
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate(expression)) return;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error("timeout waiting: " + label + " page=" +
+      await evaluate("document.body.innerText.slice(0,500)"));
+  };
+  return { proc, send, evaluate, waitFor };
+}
+
+test("real browser desktop+mobile, mock gateway/MCP, approve/reject/stop/reload",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+
+  for (const width of [1280, 360]) {
+    await send("Emulation.setDeviceMetricsOverride",
+      { width, height: 800, deviceScaleFactor: 1, mobile: width < 640 });
+    await send("Page.navigate", { url: base });
+    await waitFor(`document.querySelectorAll('#model option').length === 9`, "models " + width);
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true,
+      "no horizontal overflow at " + width);
+    // key + MCP demo_ connect
+    await evaluate(`(() => {
+      document.getElementById('toggleSettings').click();
+      const key = document.getElementById('apiKey'); key.value = 'mock-key';
+      document.getElementById('saveKey').click();
+      document.getElementById('serverName').value = 'demo_';
+      document.getElementById('serverUrl').value = 'https://demo-underscore.invalid/mcp';
+      document.querySelectorAll('details')[2].open = true;
+      document.getElementById('connect').click();
+    })()`);
+    await waitFor(`document.getElementById('status').textContent.includes('พบ 1')`, "mcp connect");
+    // reject approval
+    await evaluate(`window.__confirmResult = false;
+      document.getElementById('input').value = 'time';
+      document.getElementById('composer').requestSubmit();`);
+    await waitFor(`document.body.innerText.includes('ยกเลิกงานก่อนเรียก')`, "reject");
+    assert.match(await evaluate("window.__confirmTexts.at(-1)"),
+      /demo-underscore\.invalid\/mcp/);
+    // approve
+    await evaluate(`window.__confirmResult = true;
+      document.getElementById('input').value = 'time again';
+      document.getElementById('composer').requestSubmit();`);
+    await waitFor(`document.body.innerText.includes('mock success')`, "approve success");
+    // streaming stall + stop
+    await evaluate(`document.getElementById('input').value = 'STALL please';
+      document.getElementById('composer').requestSubmit();`);
+    await waitFor(`document.body.innerText.includes('partial')`, "partial stream");
+    await evaluate("document.getElementById('stop').click()");
+    await waitFor(`document.body.innerText.includes('หยุดแล้ว')`, "stopped");
+    // reload keeps key + model, history cleared
+    await send("Page.reload");
+    await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload");
+    assert.equal(await evaluate(
+      "localStorage.getItem('sydear-agent.gateway-key')"), "mock-key");
+    assert.equal(await evaluate("document.body.innerText.includes('mock success')"), false);
+  }
+});

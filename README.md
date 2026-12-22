@@ -15,12 +15,12 @@ v0.2 preview · เว็บและ Telegram ใช้แกนเดียว
 
 ### เว็บ / Web
 
-ใช้ Python 3 เสิร์ฟเฉพาะไฟล์เว็บบนเครื่องตัวเอง ห้ามเสิร์ฟโฟลเดอร์ที่มีไฟล์ความลับ
+ใช้ static server ในโครงการ เสิร์ฟเฉพาะไฟล์เว็บตาม allowlist
+(`index.html`, `manifest.webmanifest`, `src/*.js`, `skills/*/skill.json`)
+ไฟล์อื่นใน repo เช่น `.env`, `.git`, tests และ channels อ่านผ่าน HTTP ไม่ได้
 
 ```sh
-web=$(mktemp -d)
-cp -R index.html manifest.webmanifest src skills "$web/"
-python3 -m http.server 8080 --bind 127.0.0.1 --directory "$web"
+npm run serve:web
 ```
 
 1. เปิด http://127.0.0.1:8080 ใส่ Gateway key ในตั้งค่า กดบันทึก
@@ -32,7 +32,8 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory "$web"
 ### Telegram บน VPS / Self-hosted bot
 
 ใช้บอทส่วนตัวแบบ long polling หนึ่ง process ต่อ token ไม่มี webhook
-ใส่ค่าต่อไปนี้ในไฟล์ ~/.sydear-agent.env นอก repo จำกัดสิทธิ์ด้วย chmod 600
+คัดลอก [.env.example](.env.example) ไปเป็นไฟล์ ~/.sydear-agent.env นอก repo
+ใส่ค่าจริงแล้วจำกัดสิทธิ์ด้วย chmod 600 ห้ามใส่คีย์จริงลง repo
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=replace_with_bot_token
@@ -56,13 +57,20 @@ docker run -d --name sydear-agent --restart unless-stopped --env-file "$HOME/.sy
 ประวัติอยู่ใน RAM แยกจากเว็บ มีเฉพาะนาฬิกา ไม่มี MCP หรือ shell บน Telegram
 เมื่อรีสตาร์ตอาจได้รับข้อความที่ยังไม่ได้ยืนยันซ้ำ คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway
 
-### Tests
+### Tests / การทดสอบ
+
+ต้องใช้ Node.js 22 ขึ้นไป (แนะนำ 24) ไม่ต้องติดตั้ง dependency
 
 ```sh
-node --test
+npm run check
+npm test
 ```
 
-Offline doubles cover the agent, gateway, MCP, web handlers and Telegram. Live services and Docker need separate smoke tests.
+เทสต์ทั้งหมดใช้บริการจำลอง ไม่ใช้เครดิตจริง ครอบคลุม agent loop, gateway
+streaming, MCP, skills, ตัวจัดการเว็บ และ Telegram ส่วน Docker build และ
+smoke test รันใน GitHub Actions CI ทุก push และ pull request
+รายละเอียดดู [docs/testing-report.md](docs/testing-report.md) และ
+[docs/known-issues.md](docs/known-issues.md)
 
 ## โมเดล / Models
 

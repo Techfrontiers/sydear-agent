@@ -38,6 +38,8 @@ export class McpClient {
     this.token = token;
     this.nextId = 1;
     this.version = "2025-03-26";
+    this.connectionId = globalThis.crypto?.randomUUID?.() ||
+      `mcp-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
   async #rpc(method, params, signal) {
@@ -74,6 +76,7 @@ export class McpClient {
     let cursor;
     for (let page = 0; page < 10; page++) {
       const result = await this.#rpc("tools/list", { cursor });
+      if (!Array.isArray(result.tools)) throw new Error("MCP ส่งรายการเครื่องมือไม่ถูกต้อง");
       tools.push(...result.tools);
       cursor = result.nextCursor;
       if (!cursor) return tools;
@@ -81,8 +84,11 @@ export class McpClient {
     throw new Error("MCP มีเครื่องมือเกิน 10 หน้า");
   }
 
-  register(registry, tools) {
+  register(registry, tools, isActive = () => true) {
     for (const tool of tools) {
+      if (!tool || typeof tool.name !== "string" || !tool.inputSchema ||
+          typeof tool.inputSchema !== "object" || Array.isArray(tool.inputSchema))
+        throw new Error("MCP ส่งข้อมูลเครื่องมือไม่ถูกต้อง");
       const name = this.name + "__" + tool.name;
       registry.register(name, {
         name, description: tool.description || "", parameters: tool.inputSchema,
@@ -90,6 +96,9 @@ export class McpClient {
         const out = await this.#rpc("tools/call", { name: tool.name, arguments: args }, signal);
         const text = out.content?.filter(c => c.type === "text").map(c => c.text).join("\n");
         return (out.isError ? "MCP error: " : "") + (text || JSON.stringify(out.structuredContent ?? {}));
+      }, {
+        kind: "mcp", serverName: this.name, endpoint: this.url,
+        remoteToolName: tool.name, connectionId: this.connectionId, isActive,
       });
     }
   }

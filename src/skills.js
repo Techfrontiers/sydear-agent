@@ -10,7 +10,12 @@ export async function loadBundledSkills() {
   for (const name of BUNDLED) {
     try {
       const res = await fetch(`skills/${name}/skill.json`);
-      if (res.ok) skills.push(await res.json());
+      if (!res.ok) continue;
+      const skill = await res.json();
+      if (skill?.name === name && typeof skill.title === "string" &&
+          typeof skill.description === "string" &&
+          (skill.systemPrompt === undefined || typeof skill.systemPrompt === "string"))
+        skills.push(skill);
     } catch { /* skill missing is not fatal */ }
   }
   return skills;

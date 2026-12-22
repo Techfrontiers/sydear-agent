@@ -273,3 +273,66 @@ test("P1-04 migration never overwrites a memory the user edited", async () => {
   assert.equal((await memories.list())[0].text, "ชื่อที่ผู้ใช้แก้แล้ว", "edited memory kept");
   assert.equal(storage.getItem(LEGACY_KEY), "ชื่อเดิม", "source kept on conflict");
 });
+
+// P2-03 cross-tab preview mismatch.
+import { buildContext, previewSnapshot, needsMemoryConfirmation } from "../src/context.js";
+
+test("P2-03 context revision tracks add/edit/delete/disable/scope/legacy", async () => {
+  const store = await createMemoryStorage().init();
+  const mm = createMemoryManager(store, { owner: "alice" });
+  const query = "ฉันชื่ออะไร เวลาไทย";
+  const build = (legacyText = "") => buildContext({ memories: mm, query, legacyText });
+
+  const empty = await build();
+  const snapEmpty = previewSnapshot(empty, query);
+  assert.equal(needsMemoryConfirmation(snapEmpty, await build(), query), false,
+    "unchanged state needs no confirmation");
+
+  const row = await mm.add("ฉันชื่อไซเดียร์ ใช้เวลาไทย", { confirmed: true });
+  const afterAdd = await build();
+  assert.notEqual(afterAdd.stateRevision, empty.stateRevision);
+  assert.equal(needsMemoryConfirmation(snapEmpty, afterAdd, query), true,
+    "tab B added memory tab A has not seen");
+
+  const snapAdd = previewSnapshot(afterAdd, query);
+  await mm.update(row.id, "ฉันชื่อไซเดียร์ ใช้เวลาไทยเสมอ");
+  assert.equal(needsMemoryConfirmation(snapAdd, await build(), query), true, "edit unseen");
+
+  const snapEdit = previewSnapshot(await build(), query);
+  await mm.setEnabled(row.id, false);
+  const afterDisable = await build();
+  assert.equal(needsMemoryConfirmation(snapEdit, afterDisable, query), true, "disable unseen");
+  assert.doesNotMatch(afterDisable.system, /ไซเดียร์/, "disabled memory not sent");
+
+  await mm.setEnabled(row.id, true);
+  const snapOn = previewSnapshot(await build(), query);
+  await mm.remove(row.id);
+  const afterDelete = await build();
+  assert.equal(needsMemoryConfirmation(snapOn, afterDelete, query), true, "delete unseen");
+  assert.doesNotMatch(afterDelete.system, /ไซเดียร์/, "deleted memory not sent");
+
+  // Legacy text change (storage event path) and scope change.
+  const snapLegacy = previewSnapshot(await build("เวลาไทย"), query);
+  assert.equal(needsMemoryConfirmation(snapLegacy, await build("เวลาไทยและชื่อไซเดียร์"), query),
+    true, "legacy change unseen");
+  const work = await mm.add("งานเวลาไทย", { confirmed: true, scope: "work" });
+  const personal = await buildContext({ memories: mm, query, scopes: ["personal"] });
+  const workCtx = await buildContext({ memories: mm, query, scopes: ["work"] });
+  assert.notEqual(personal.sentRevision, workCtx.sentRevision, "scope changes sent set");
+  assert.doesNotMatch(personal.system, /งานเวลาไทย/);
+  assert.match(workCtx.system, /งานเวลาไทย/);
+  void work;
+});
+
+test("P2-03 typing a new query with unchanged memory state needs no confirmation", async () => {
+  const store = await createMemoryStorage().init();
+  const mm = createMemoryManager(store, { owner: "alice" });
+  await mm.add("ฉันชื่อไซเดียร์", { confirmed: true });
+  const snap = previewSnapshot(
+    await buildContext({ memories: mm, query: "สวัสดี" }), "สวัสดี");
+  const built = await buildContext({ memories: mm, query: "ฉันชื่ออะไร" });
+  assert.equal(needsMemoryConfirmation(snap, built, "ฉันชื่ออะไร"), false,
+    "same underlying state the user already saw");
+  assert.equal(needsMemoryConfirmation(null, built, "ฉันชื่ออะไร"), true,
+    "no preview ever shown: confirm before sending memory");
+});

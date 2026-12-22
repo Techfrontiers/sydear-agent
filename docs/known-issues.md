@@ -38,6 +38,48 @@
 - คีย์ใน localStorage และความจำใน IndexedDB ไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น
 - ประวัติถาวรเป็น opt-in: เว็บปิดเป็นค่าเริ่มต้น Telegram ต้องตั้ง SYDEAR_PERSIST_HISTORY=1
 - MCP: ไม่มี stdio, OAuth, reconnect อัตโนมัติ และต้องเปิด CORS ฝั่ง server
-- Telegram: process เดียวต่อ token; เปิด persistence แล้ว offset/ประวัติคงข้าม restart และกัน replay ซ้ำ แต่ข้อความที่ส่งไม่สำเร็จหลัง offset เลื่อนแล้วยังไม่ถูกส่งซ้ำ
+- Telegram: process เดียวต่อ token; คำตอบที่ส่งไม่สำเร็จจะไม่ถูกส่งซ้ำอัตโนมัติ (กัน side effect ซ้ำเมื่อยืนยันผลไม่ได้) ผู้ใช้ถามใหม่ได้
 - BYOC เป็นแผนเท่านั้น ยังไม่มีโค้ด
 - PWA มี manifest แต่ยังไม่มี service worker และไอคอน
+
+## แก้แล้วใน Stage 2.4
+
+- Transaction rollback ลบข้อมูลที่ผู้ใช้อื่น commit แล้ว (memory/SQLite)
+- Migration บน RAM fallback ลบต้นฉบับแล้วข้อมูลหายเมื่อ reload
+- Memory preview ไม่ตรง gateway request และ scope ไม่ถูกบังคับใช้
+- Concurrent appendTurn seq ซ้ำ turnCount ผิด duplicate ไม่ idempotent
+- Telegram restart ขอ offset 0 ทั้งที่บันทึก offset ไว้แล้ว
+- Docker SQLite เขียน `/app` ไม่ได้เมื่อ non-root — ย้ายไป volume `/data`
+
+## แก้แล้วใน Stage 2.4 Review Fixes
+
+- Migration ความจำเดิมข้ามแท็บลบข้อมูลที่แท็บอื่นเพิ่งแก้ทิ้ง
+- Telegram initialization พลาดแล้ว poll จาก offset 0 ประวัติหาย
+  และ mark done ทั้งที่บันทึกไม่สำเร็จ
+- Preview ความจำไม่ sync ข้ามแท็บ ส่งความจำที่ผู้ใช้ยังไม่เห็นโดยอัตโนมัติ
+
+## แก้แล้วใน Stage 2.4 Final Review Fixes
+
+- สำเนา migration ที่ต้นฉบับถูกลบระหว่างย้ายยังเปิดใช้และถูกแนบไปกับ
+  gateway request (deleted memory resurrection) — pending journal +
+  finalize/abandon ตาม attempt
+- Preview ที่ซ่อนอยู่ถูกอัปเดตเบื้องหลังแล้วนับว่าผู้ใช้เห็น/อนุมัติแล้ว
+  — แยก latest ออกจาก reviewed state
+- กดยืนยันหลังความจำเปลี่ยนระหว่างกล่องยืนยันเปิดอยู่ แล้วส่ง snapshot
+  เก่าที่มีข้อมูลถูกลบ/ปิดไปแล้ว — revision-bound approval + revalidate
+
+## แก้แล้วใน Stage 2.4 Final Verification
+
+- สำเนา migration เปิดใช้ก่อนตรวจต้นฉบับครั้งสุดท้าย อีกแท็บส่งออกได้
+  ก่อนตรวจเสร็จ — activation หลัง journal + ลบต้นฉบับเท่านั้น
+- Query/scope เปลี่ยนเลือกความจำที่ยังไม่ตรวจโดยอาศัย approval เดิม
+- Approval ผูกกับ hash 32-bit ที่ชนกันได้ และ snapshot หลัง revalidation
+  เปลี่ยนก่อน gateway request — exact content + dispatch-boundary check
+
+## ความเสี่ยงที่เหลือ (Final Verification)
+
+- เบราว์เซอร์ไม่มี Web Locks: save/delete ผ่าน UI ยกเลิก journal ที่กำลัง
+  ย้ายได้ แต่การแก้ localStorage โดยตรงนอก UI ในหน้าต่างแคบระหว่าง
+  ตรวจต้นฉบับครั้งสุดท้ายกับลบต้นฉบับยังไม่มี atomicity ข้ามแท็บ
+- การลบความจำหลัง request ออกจากเครื่องแล้วเรียกคืนไม่ได้ ระบบตรวจ
+  เนื้อหาที่ dispatch boundary เป็นจุดสุดท้ายก่อนส่งเท่านั้น

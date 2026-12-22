@@ -96,7 +96,7 @@ async function launch() {
     throw new Error("timeout waiting: " + label + " page=" +
       await evaluate("document.body.innerText.slice(0,500)"));
   };
-  return { proc, send, evaluate, waitFor };
+  return { proc, send, evaluate, waitFor, port };
 }
 
 test("real browser desktop+mobile, mock gateway/MCP, approve/reject/stop/reload",
@@ -205,4 +205,222 @@ test("acceptance: confirmed memory survives reload/new room, deleted memory not 
   const lastSystem = await evaluate(
     "window.__gatewayBodies.at(-1).messages[0].content");
   assert.doesNotMatch(lastSystem, /ไซเดียร์/);
+});
+
+test("stage 2.4 browser: multi-tab IndexedDB appends + preview equals request",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor, port } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "load");
+
+  // Legacy memory: preview must show exactly what the request sends.
+  await evaluate(`(() => {
+    localStorage.setItem('sydear-agent.memory', 'ใช้เวลาไทยในการทำรายงาน');
+    localStorage.setItem('sydear-agent.gateway-key', 'mock-key');
+    const input = document.getElementById('input');
+    input.value = 'ฉันชื่ออะไร และใช้เวลาโซนไหน';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor(`document.getElementById('memoryPreview').textContent.includes('ใช้เวลาไทย')`,
+    "preview shows legacy");
+  const preview = await evaluate("document.getElementById('memoryPreview').textContent");
+  // P1-07: preview rendered while settings are closed is hidden, so
+  // it is not consent; the send must ask first.
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`window.__gatewayBodies.length >= 1`, "gateway called");
+  const system = await evaluate("window.__gatewayBodies.at(-1).messages[0].content");
+  assert.ok(system.includes("ใช้เวลาไทยในการทำรายงาน"), "legacy in request body");
+  assert.ok(preview.includes("ใช้เวลาไทยในการทำรายงาน"), "legacy in preview");
+
+  // Multi-tab: second tab, same origin/profile, concurrent appends to
+  // one session through real IndexedDB transactions.
+  const sessionId = await evaluate(`(async () => {
+    const { createIndexedDBStorage } = await import('/src/storage-indexeddb.js');
+    const { createSessionManager } = await import('/src/sessions.js');
+    const store = await createIndexedDBStorage().init();
+    window.__sm = createSessionManager(store, { owner: 'tab-test', channel: 'web' });
+    const s = await window.__sm.create('multi-tab');
+    return s.id;
+  })()`);
+  const target2 = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,
+    { method: "PUT" })).json();
+  const ws2 = new WebSocket(target2.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws2.onopen = res; ws2.onerror = rej; });
+  t.after(() => ws2.close());
+  let id2 = 0; const pending2 = new Map();
+  ws2.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.id && pending2.has(msg.id)) { pending2.get(msg.id)(msg); pending2.delete(msg.id); }
+  };
+  const send2 = (method, params = {}) => new Promise(resolve => {
+    const mid = ++id2; pending2.set(mid, resolve);
+    ws2.send(JSON.stringify({ id: mid, method, params }));
+  });
+  const evaluate2 = async expression => {
+    const msg = await send2("Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true });
+    if (msg.result?.exceptionDetails)
+      throw new Error(msg.result.exceptionDetails.exception?.description || "evaluate2 failed");
+    return msg.result?.result?.value;
+  };
+  await send2("Page.enable"); await send2("Runtime.enable");
+  await send2("Page.navigate", { url: base });
+  for (let i = 0; i < 100; i++) {
+    if (await evaluate2("document.querySelectorAll('#model option').length === 9")) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  const appendExpr = prefix => `(async () => {
+    if (!window.__sm) {
+      const { createIndexedDBStorage } = await import('/src/storage-indexeddb.js');
+      const { createSessionManager } = await import('/src/sessions.js');
+      const store = await createIndexedDBStorage().init();
+      window.__sm = createSessionManager(store, { owner: 'tab-test', channel: 'web' });
+    }
+    const out = [];
+    await Promise.all(Array.from({ length: 20 }, (_, i) =>
+      window.__sm.appendTurn(${JSON.stringify(sessionId)}, '${prefix}-' + i,
+        [{ role: 'user', content: '${prefix} ' + i }])
+        .then(r => out.push(r.turn.seq))));
+    return out;
+  })()`;
+  const [seqA, seqB] = await Promise.all([evaluate(appendExpr("a")), evaluate2(appendExpr("b"))]);
+  const all = [...seqA, ...seqB];
+  assert.equal(new Set(all).size, 40, "multi-tab sequences unique");
+  const turnCount = await evaluate(
+    `window.__sm.get(${JSON.stringify(sessionId)}).then(s => s.turnCount)`);
+  assert.equal(turnCount, 40);
+});
+
+test("stage 2.4 review: cross-tab memory sync, unseen-memory confirm, migration",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor, port } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "tab A load");
+
+  const target2 = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`,
+    { method: "PUT" })).json();
+  const ws2 = new WebSocket(target2.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws2.onopen = res; ws2.onerror = rej; });
+  t.after(() => ws2.close());
+  let id2 = 0; const pending2 = new Map();
+  ws2.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.id && pending2.has(msg.id)) { pending2.get(msg.id)(msg); pending2.delete(msg.id); }
+  };
+  const send2 = (method, params = {}) => new Promise(resolve => {
+    const mid = ++id2; pending2.set(mid, resolve);
+    ws2.send(JSON.stringify({ id: mid, method, params }));
+  });
+  const evaluate2 = async expression => {
+    const msg = await send2("Runtime.evaluate",
+      { expression, awaitPromise: true, returnByValue: true });
+    if (msg.result?.exceptionDetails)
+      throw new Error(msg.result.exceptionDetails.exception?.description || "evaluate2 failed");
+    return msg.result?.result?.value;
+  };
+  const waitFor2 = async (expression, label) => {
+    for (let i = 0; i < 100; i++) {
+      if (await evaluate2(expression)) return;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error("timeout waiting tab B: " + label);
+  };
+  await send2("Page.enable"); await send2("Runtime.enable");
+  await send2("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send2("Page.navigate", { url: base });
+  await waitFor2(`document.querySelectorAll('#model option').length === 9`, "tab B load");
+
+  // Tab A: key + query, preview empty.
+  await evaluate(`(() => {
+    localStorage.setItem('sydear-agent.gateway-key', 'mock-key');
+    const input = document.getElementById('input');
+    input.value = 'ฉันชื่ออะไร และใช้เวลาโซนไหน';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor(`document.getElementById('memoryPreview').textContent === 'ไม่มี'`, "A preview empty");
+
+  // Tab B adds memory through the UI: BroadcastChannel syncs A's preview.
+  await evaluate2(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('newMemory').value = 'ฉันชื่อไซเดียร์ ใช้เวลาไทย';
+    document.getElementById('addMemory').click();
+  })()`);
+  await waitFor(`document.getElementById('memoryPreview').textContent.includes('ไซเดียร์')`,
+    "A preview synced from B");
+  // P1-07: assertion changed with the requirement — BroadcastChannel
+  // updating hidden DOM no longer counts as the user seeing it.
+  // Indicator must flag unreviewed, declining sends nothing and
+  // restores the typed text, accepting sends exactly that memory.
+  await waitFor(`document.getElementById('memoryIndicator').textContent.includes('ยังไม่ได้ตรวจ')`,
+    "indicator flags unreviewed cross-tab memory");
+  await evaluate(`window.__confirmResult = false;
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('ยังไม่ส่งข้อความ')`,
+    "declined hidden-preview memory");
+  assert.equal(await evaluate("window.__gatewayBodies.length"), 0,
+    "no request sent on hidden-preview consent");
+  assert.equal(await evaluate("document.getElementById('input').value"),
+    "ฉันชื่ออะไร และใช้เวลาโซนไหน", "typed text restored after decline");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`window.__gatewayBodies.length >= 1`, "A sent after explicit confirm");
+  assert.ok((await evaluate("window.__gatewayBodies.at(-1).messages[0].content"))
+    .includes("ไซเดียร์"), "confirmed memory in request body");
+  assert.equal(await evaluate(
+    "window.__confirmTexts.some(t => t.includes('ยังไม่ได้ตรวจ'))"), true,
+    "confirmation was required for cross-tab memory");
+
+  // Unseen change: B writes IndexedDB directly, bypassing the sync
+  // channel. A must ask before sending it; declining sends nothing.
+  await evaluate2(`(async () => {
+    const { createIndexedDBStorage } = await import('/src/storage-indexeddb.js');
+    const { createMemoryManager } = await import('/src/memory.js');
+    const store = await createIndexedDBStorage().init();
+    const mm = createMemoryManager(store, { owner: 'web-user' });
+    await mm.add('เวลาไทยเป็นโซนหลักของฉัน', { confirmed: true });
+  })()`);
+  const bodiesBefore = await evaluate("window.__gatewayBodies.length");
+  await evaluate(`window.__confirmResult = false;
+    document.getElementById('input').value = 'ฉันชื่ออะไร และใช้เวลาโซนไหน';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('ยังไม่ส่งข้อความ')`, "declined unseen memory");
+  assert.equal(await evaluate("window.__gatewayBodies.length"), bodiesBefore,
+    "nothing sent with unseen memory");
+  assert.match(await evaluate("window.__confirmTexts.at(-1)"), /ยังไม่ได้ตรวจ/);
+  assert.equal(await evaluate("document.getElementById('input').value"),
+    "ฉันชื่ออะไร และใช้เวลาโซนไหน", "input restored after decline");
+  // Confirming sends exactly the refreshed preview.
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`window.__gatewayBodies.length > ${bodiesBefore}`, "sent after confirm");
+  assert.ok((await evaluate("window.__gatewayBodies.at(-1).messages[0].content"))
+    .includes("เวลาไทยเป็นโซนหลัก"), "confirmed memory in request body");
+
+  // Cross-tab legacy migration: B sets legacy text, A migrates it.
+  await evaluate2(`localStorage.setItem('sydear-agent.memory', 'ความจำเดิมข้ามแท็บ')`);
+  await waitFor(`document.getElementById('memory').value.includes('ข้ามแท็บ')`,
+    "A legacy textarea synced via storage event");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('toggleSettings').click();
+    document.getElementById('migrateMemory').click();`);
+  await waitFor(`document.getElementById('saved').textContent.includes('ย้ายแล้ว')`, "migrated");
+  assert.equal(await evaluate("localStorage.getItem('sydear-agent.memory')"), null);
+  assert.equal(await evaluate2("localStorage.getItem('sydear-agent.memory')"), null);
+  await waitFor(`document.getElementById('memoryList').textContent.includes('ข้ามแท็บ')`,
+    "migrated memory listed");
 });

@@ -1,7 +1,13 @@
-// Persistent sessions (Stage 2.2) on top of the storage layer.
-// History is opt-in at the channel level; this manager only stores what
-// callers hand it after a turn completes, so cancelled turns never corrupt
-// history and replayed turn IDs are deduplicated.
+// Persistent sessions (Stage 2.2, hardened in Stage 2.4) on top of the
+// storage layer. History is opt-in at the channel level; this manager
+// only stores what callers hand it after a turn completes, so cancelled
+// turns never corrupt history and replayed turn IDs are deduplicated.
+//
+// Stage 2.4: appendTurn / remove / rename run inside ONE storage
+// transaction covering the turn record and session metadata, so
+// concurrent appends (including other browser tabs on IndexedDB)
+// allocate unique sequences, keep turnCount exact, and duplicate turn
+// IDs are idempotent even when submitted simultaneously.
 
 const newId = () => globalThis.crypto?.randomUUID?.() ||
   `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -9,7 +15,11 @@ const newId = () => globalThis.crypto?.randomUUID?.() ||
 export function createSessionManager(store, { owner, channel }) {
   if (!owner || !channel) throw new Error("ต้องระบุเจ้าของและช่องทาง");
   const own = session => session && session.owner === owner && session.channel === channel;
-  return {
+  const getWith = async (s, id) => {
+    const session = await s.get("sessions", owner, id);
+    return own(session) ? session : null;
+  };
+  const manager = {
     async create(title = "แชทใหม่") {
       const session = { channel, title: String(title).slice(0, 120) || "แชทใหม่",
         createdAt: Date.now(), turnCount: 0 };
@@ -19,53 +29,59 @@ export function createSessionManager(store, { owner, channel }) {
       const rows = await store.list("sessions", owner);
       return rows.filter(own).sort((a, b) => b.updatedAt - a.updatedAt);
     },
-    async get(id) {
-      const session = await store.get("sessions", owner, id);
-      return own(session) ? session : null;
-    },
+    async get(id) { return getWith(store, id); },
     async rename(id, title) {
-      const session = await this.get(id);
-      if (!session) throw new Error("ไม่พบห้องสนทนา");
-      return store.put("sessions", owner, id,
-        { ...session, title: String(title).slice(0, 120) || session.title, updatedAt: Date.now() });
-    },
-    async remove(id) {
-      const session = await this.get(id);
-      if (!session) return false;
-      for (const turn of await store.list("turns", owner))
-        if (turn.sessionId === id) await store.delete("turns", owner, turn.id);
-      return store.delete("sessions", owner, id);
-    },
-    // Idempotent: same turnId twice stores once (Telegram replay, retries).
-    async appendTurn(sessionId, turnId, messages) {
-      const session = await this.get(sessionId);
-      if (!session) throw new Error("ไม่พบห้องสนทนา");
-      const id = sessionId + ":" + turnId;
-      const existing = await store.get("turns", owner, id);
-      if (existing) return { turn: existing, duplicate: true };
-      const turn = await store.put("turns", owner, id, {
-        sessionId, channel, seq: session.turnCount, status: "complete",
-        messages: structuredClone(messages),
+      return store.transaction(async tx => {
+        const session = await getWith(tx, id);
+        if (!session) throw new Error("ไม่พบห้องสนทนา");
+        return tx.put("sessions", owner, id,
+          { ...session, title: String(title).slice(0, 120) || session.title, updatedAt: Date.now() });
       });
-      await store.put("sessions", owner, sessionId,
-        { ...session, turnCount: session.turnCount + 1, updatedAt: Date.now() });
-      return { turn, duplicate: false };
+    },
+    // Deleting a session deletes its turns in the same transaction:
+    // no orphan turn records, no half-deleted session on failure.
+    async remove(id) {
+      return store.transaction(async tx => {
+        const session = await getWith(tx, id);
+        if (!session) return false;
+        for (const turn of await tx.list("turns", owner))
+          if (turn.sessionId === id) await tx.delete("turns", owner, turn.id);
+        return tx.delete("sessions", owner, id);
+      });
+    },
+    // Atomic + idempotent: sequence allocation, turn record and
+    // turnCount update commit together or not at all.
+    async appendTurn(sessionId, turnId, messages) {
+      return store.transaction(async tx => {
+        const session = await getWith(tx, sessionId);
+        if (!session) throw new Error("ไม่พบห้องสนทนา");
+        const id = sessionId + ":" + turnId;
+        const existing = await tx.get("turns", owner, id);
+        if (existing) return { turn: existing, duplicate: true };
+        const turn = await tx.put("turns", owner, id, {
+          sessionId, channel, seq: session.turnCount, status: "complete",
+          messages: structuredClone(messages),
+        });
+        await tx.put("sessions", owner, sessionId,
+          { ...session, turnCount: session.turnCount + 1, updatedAt: Date.now() });
+        return { turn, duplicate: false };
+      });
     },
     async hasTurn(sessionId, turnId) {
       return Boolean(await store.get("turns", owner, sessionId + ":" + turnId));
     },
     async history(sessionId) {
-      const session = await this.get(sessionId);
+      const session = await manager.get(sessionId);
       if (!session) return [];
       const turns = (await store.list("turns", owner))
         .filter(t => t.sessionId === sessionId && t.channel === channel)
-        .sort((a, b) => a.seq - b.seq);
+        .sort((a, b) => a.seq - b.seq || (a.updatedAt || 0) - (b.updatedAt || 0));
       return turns.flatMap(t => structuredClone(t.messages));
     },
     async search(query) {
       const q = String(query || "").trim().toLowerCase();
-      if (!q) return this.list();
-      const sessions = await this.list();
+      if (!q) return manager.list();
+      const sessions = await manager.list();
       const turns = await store.list("turns", owner);
       const hit = new Set(turns
         .filter(t => t.channel === channel &&
@@ -74,4 +90,5 @@ export function createSessionManager(store, { owner, channel }) {
       return sessions.filter(s => s.title.toLowerCase().includes(q) || hit.has(s.id));
     },
   };
+  return manager;
 }

@@ -1,6 +1,6 @@
 # สถานะการพัฒนา / Implementation Status
 
-อัปเดต: Stage 1.1 — Review Fixes (branch `stage-1/foundation-validation`, PR #2)
+อัปเดต: Stage 2.4 — Data Integrity & Reliability (branch `stage-2/data-integrity-reliability`)
 
 ## สิ่งที่มีอยู่แล้วจาก v0.2 preview
 
@@ -68,3 +68,19 @@
 - แชทพูด "จำไว้ว่า ..." ระบบถามยืนยันก่อนบันทึกเสมอ ปฏิเสธแล้วไม่บันทึก
 - ย้ายความจำเดิม (localStorage) เข้ารายการได้แบบยืนยันก่อน ลบต้นฉบับหลังย้ายสำเร็จ
 - ความจำแยกตาม owner และ storage layer ปฏิเสธฟิลด์ลับ คีย์ไม่อยู่ในความจำ/log
+
+## Stage 2.4 — Data Integrity & Reliability
+
+- Transaction isolation: คิวเขียน FIFO + อ่านรอระหว่าง transaction
+  SQLite `BEGIN IMMEDIATE`, IndexedDB transaction ครอบทุก collection
+  rollback ไม่ลบงานที่ commit แล้วของผู้อื่นอีก
+- Store รายงาน `persistent`/`kind` RAM fallback เตือนภาษาไทย
+  migration ไม่ลบต้นฉบับเมื่อที่เก็บไม่ถาวร retry ไม่ซ้ำ ตรวจปลายทางก่อนลบ
+- Context Builder กลาง (`src/context.js`) preview ตรง request จริง
+  scope บังคับใช้จริง render กัน race
+- `appendTurn`/ลบ/เปลี่ยนชื่อห้องเป็น transaction เดียว seq/turnCount
+  ถูกต้องเมื่อเขียนพร้อมกันและหลายแท็บ
+- Telegram โหลด offset ก่อน poll แรก claim/dedupe แยกจาก session
+  offset เลื่อนหลังจัดการเสร็จ ไม่ retry side effect ที่ยืนยันผลไม่ได้
+- Docker volume `/data` สำหรับ SQLite non-root
+- รายละเอียด: `docs/storage-architecture.md`, `docs/data-integrity.md`

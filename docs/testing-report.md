@@ -56,3 +56,51 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | Acceptance เบราว์เซอร์ Chromium จริง + IndexedDB จริง + mock Gateway: "จำไว้ว่าฉันชื่อไซเดียร์ และใช้เวลาไทยในการทำรายงาน" → ยืนยัน → reload → ห้องใหม่ → ถามชื่อ/เขตเวลา | ผ่าน ตอบถูกจากบริบทความจำ |
 | ลบความจำ → ห้องใหม่ → ถามซ้ำ | ผ่าน ตอบไม่ทราบ และ system prompt ไม่มีข้อมูลที่ลบแล้ว |
 | เทสต์รวมทั้งหมด | ดูผล `npm test` ล่าสุดในรายงาน handoff |
+
+## Stage 2.4
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-01 rollback ของ A ไม่ลบ commit ของ B (memory + SQLite) อ่านระหว่าง tx ไม่เห็นข้อมูลค้าง | ผ่านทั้งสอง adapter |
+| P1-01 concurrent transaction หลาย owner ผสม commit/rollback | ผ่านทั้งสอง adapter |
+| Backend ไม่มี transaction จริง | ถูกปฏิเสธ ไม่จำลอง atomicity |
+| P2-01 append พร้อมกัน 100 turn seq ไม่ซ้ำ turnCount ตรง duplicate พร้อมกัน idempotent ลบห้องไม่มี orphan | ผ่าน |
+| P1-02 volatile flag, migration retry ไม่ซ้ำ, partial failure rollback, quota error ไทย | ผ่าน |
+| P1-03 preview ตรง request body, legacy แสดงและแนบจริง, scope แยก, ไม่ซ้ำหลังย้าย | ผ่าน unit + เบราว์เซอร์จริง |
+| P2-02 offset 42 โหลดก่อน poll แรก, replay/reset dedupe, send failure ไม่ retry, context cap หลัง restart | ผ่าน mock Telegram |
+| เบราว์เซอร์จริง Chromium: เดิม 2 ชุด + multi-tab IndexedDB append 40 turn สองแท็บ seq ไม่ซ้ำ | ผ่าน 3/3 (opt-in `SYDEAR_BROWSER_TEST=1`) |
+| เทสต์รวมรอบแรก | `npm test` ผ่าน 44, ข้าม browser opt-in (ไม่นับเป็นผ่าน) |
+
+## Stage 2.4 Review Fixes
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-05 DB พลาดตอนโหลด session/history/offset: ไม่ poll, retry โหลด offset 42 + ประวัติครบ ไม่ซ้ำ | ผ่าน mock Telegram + failure injection (ก่อนแก้พัง 6/6) |
+| P1-05 concurrent poll ใช้ initialization เดียว, บันทึกประวัติพลาดไม่ส่ง/ไม่ done/offset ไม่เลื่อน, เขียน offset พลาด RAM ไม่เลื่อน | ผ่าน |
+| P1-04 แท็บ B แก้/ลบความจำเดิมระหว่าง migration, สองแท็บย้ายพร้อมกัน, พลาดแล้ว retry, reload กลางทาง, ไม่เขียนทับที่ผู้ใช้แก้ | ผ่าน (ต้นฉบับไม่หาย ไม่มีข้อมูลซ้ำ) |
+| P2-03 revision เปลี่ยนเมื่อ add/edit/delete/disable/scope/legacy, พิมพ์ query ใหม่สถานะเดิมไม่ต้องยืนยัน | ผ่าน |
+| เบราว์เซอร์จริงสองแท็บ: B เพิ่มความจำ preview A sync เอง, ความจำที่ A ยังไม่เห็นต้องยืนยันก่อนส่ง (ปฏิเสธ = ไม่ส่ง), migration ข้ามแท็บ | ผ่าน Chromium จริง 4/4 ชุด browser |
+| เทสต์รวม | `npm test` ผ่าน 58, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |
+
+## Stage 2.4 Final Review Fixes
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-06 ลบ/แก้ต้นฉบับระหว่าง migration, crash ก่อน finalize, ต้นฉบับหายหลัง crash, concurrent ไม่มี Web Locks, ไม่เขียนทับที่ผู้ใช้แก้ | ผ่าน ตรวจ gateway request body จริงผ่าน mock context (ก่อนแก้พัง 4/6) |
+| P1-07 background preview update ไม่นับว่าตรวจแล้ว, explicit inspection ไม่ถามซ้ำ, ไม่เคยตรวจต้องยืนยัน, ว่างไม่ถาม | ผ่าน unit + Chromium สองแท็บ (ปฏิเสธ = 0 request, คืนข้อความที่พิมพ์) |
+| P1-08 ลบ/ปิด/แก้/เพิ่ม/เปลี่ยน scope ระหว่างกล่องยืนยัน, revision ต่อเนื่องหลายรอบ, เพดานวงวน, ยกเลิกระหว่าง revalidate, สถานะเดิมไม่ถาม | ผ่าน ตรวจ final outbound body ทุกกรณี |
+| เบราว์เซอร์จริง Chromium | ผ่าน 4/4 ชุด browser (opt-in) รวม multi-tab |
+| เทสต์รวม | `npm test` ผ่าน 75, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |
+
+## Stage 2.4 Final Verification
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-06 finalize window: อีกแท็บสร้าง context/ส่งระหว่าง finalize + ลบต้นฉบับ | ผ่าน สำเนาไม่เข้า gateway body ก่อนตรวจเสร็จ (ก่อนแก้ส่งได้จริง) |
+| P1-06 crash หลังลบต้นฉบับก่อน activation, journal recovery | ผ่าน finalize ครั้งเดียว ไม่หาย ไม่ซ้ำ pending ไม่เข้า context |
+| P1-06 delete/edit intent รอ lock ระหว่าง migration | ผ่าน intent ชนะสำเนาที่ย้าย ชุดเก่าไม่ถูกส่ง |
+| P1-07 query/scope เปลี่ยนเลือกความจำที่ยังไม่ตรวจ สถานะเดิม | ผ่าน ต้องยืนยันใหม่ (ก่อนแก้ไม่ถาม) |
+| P1-08 hash collision จำลอง revision เท่ากันเนื้อหาต่างกัน | ผ่าน exact content comparison ไม่ approve ข้ามเนื้อหา |
+| P1-08 เปลี่ยนหลัง revalidation ก่อน dispatch, ปฏิเสธ | ผ่าน dispatch เฉพาะเนื้อหาตรวจสุดท้าย ปฏิเสธ = 0 dispatch |
+| เบราว์เซอร์จริง Chromium multi-tab | ผ่าน 4/4 (opt-in) |
+| เทสต์รวม | `npm test` ผ่าน 84, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |

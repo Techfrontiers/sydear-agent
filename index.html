@@ -52,6 +52,9 @@
   form textarea{flex:1;resize:none;padding:12px 14px;border:1px solid var(--border);
                 border-radius:14px;font:inherit;font-size:15px;max-height:140px}
   form textarea:focus{outline:2px solid var(--accent-soft)}
+  #memoryIndicator{background:var(--surface-soft);color:var(--muted);font-size:12px;
+    padding:8px 10px;white-space:nowrap;align-self:center}
+  #memoryIndicator.unreviewed{color:#9f1239;background:#fff1f2;border:1px solid #fecdd3}
   @media (max-width:640px){ .msg{max-width:92%} header p{display:none} }
 
   #settings{max-height:55dvh;overflow:auto;flex-shrink:0}
@@ -104,10 +107,12 @@
     </div>
     <div id="sessions"></div>
     <p id="sessionState" role="status"></p>
+    <p id="storageWarning" role="alert"></p>
   </details>
   <details open><summary>สกิลในเครื่อง</summary><div id="skills"></div></details>
-  <details><summary>ความจำส่วนตัว</summary>
-    <p>เก็บในเบราว์เซอร์ ส่งให้โมเดลทุกครั้ง ลบข้อความแล้วบันทึกเพื่อล้าง ห้ามใส่รหัสลับ</p>
+  <details id="memoryDetails"><summary>ความจำส่วนตัว</summary>
+    <p>เก็บในเบราว์เซอร์ ความจำที่เกี่ยวข้องและเปิดใช้จะส่งให้โมเดล ห้ามใส่รหัสลับ
+    ลบความจำจะไม่ลบประวัติแชท และลบห้องสนทนาจะไม่ลบความจำระยะยาว</p>
     <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น เรียกฉันว่าไซเดียร์ ตอบเป็นภาษาไทย"></textarea>
     <button id="saveMemory">บันทึกความจำ</button> <span id="saved" role="status"></span>
     <div class="row">
@@ -142,6 +147,7 @@
 </main>
 
 <form id="composer">
+  <button id="memoryIndicator" type="button">ความจำ: ไม่มี</button>
   <textarea id="input" rows="1" placeholder="พิมพ์ข้อความสั่งงาน… (Enter ส่ง, Shift+Enter ขึ้นบรรทัด)"></textarea>
   <button id="stop" type="button" hidden>หยุด</button><button id="send" type="submit">ส่ง</button>
 </form>

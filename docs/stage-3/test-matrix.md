@@ -1,4 +1,4 @@
-# Test Matrix — Stage 3
+# Test Matrix — Stage 3 (ฉบับปรับปรุงโดยแพนด้า)
 
 หลักการ: mock ทุกปลายทางภายนอก ไม่ใช้เครดิตจริงโดยไม่ได้รับอนุญาต
 ทุกบั๊กมี regression test แสดง before/after, skipped ไม่นับ passed
@@ -7,7 +7,7 @@
 |---|---|---|
 | Provider adapter | stream ปกติ/ขาดกลาง, tool delta หลายชิ้น, error auth/quota/429/5xx/timeout/cancel | unit mock |
 | Custom base URL | URL ถูก/ผิดรูป, https เท่านั้นสำหรับระยะไกล, path ต่อท้าย | unit |
-| หลาย credential | เลือกตามลำดับ, ตัวแรก auth พังไม่สลับเงียบ, redaction ใน error/log | unit |
+| คีย์ | redaction ใน error/log, ไม่มี secret ใน repo (สแกน placeholder) | unit |
 | Health/rate limit | auth vs quota vs 429 vs network, Retry-After, concurrent cap | unit mock |
 | Fallback | คู่ที่อนุมัติ/ไม่อนุมัติ, ก่อน stream/หลัง stream, หลัง side effect, แจ้งผู้ใช้ | integration mock |
 | Capability | toolCalling yes/no/unknown, reasoning effort, โมเดลหาย, ค่าเก่า localStorage | unit + browser |
@@ -27,7 +27,11 @@
 - GitHub Actions รวม Docker ผ่านบน commit ล่าสุดของ PR นั้น
 - เอกสาร implementation-status/testing-report/known-issues/handoff อัปเดต
 
-| Credential vault | AES-GCM roundtrip, salt/nonce ไม่ซ้ำ, password ผิด, lock/auto-lock, rotate/delete รายรายการ, migration plaintext สำเร็จ/ล้มเหลว/ retry ไม่ซ้ำ, decrypted ไม่อยู่ localStorage | unit + browser |
+| ComputeProvider `none` | status unavailable, exec/read/write/wake/pause = not_configured, screenshot null, ไม่เสนอเครื่องมือ compute, แชท/ความจำ/MCP ยังทำงาน | unit |
+| ComputeProvider `instabox` (mock HTTP) | wake/status/exec/readFile/writeFile/screenshot/pause, auth ผิด, quota, timeout 180 วิ, ยกเลิกด้วย signal, output ถูกตัด, path หลุด workspace ถูกปฏิเสธ, คีย์ไม่รั่ว | unit mock |
+| Compute approval | exec/write/wake/pause ขออนุมัติรายครั้ง, ปฏิเสธแล้วไม่มี request, status/read/screenshot อ่านอย่างเดียว | integration mock |
+| Timeout | LLM เกิน 90 วิ ยกเลิกพร้อมข้อความไทย, tool/compute เกิน 180 วิ, ทั้งเทิร์นเกิน 10 นาที, Web และ Telegram ใช้ค่าเดียวกัน, ปุ่มหยุด | unit mock |
+| Startup | เปิดแอปไม่ถาม master password | browser |
 | Provider security | SSRF private/metadata IP, DNS rebinding, redirect ข้าม origin ไม่มี credential, base URL ฝัง credential, TLS ผิด, CORS ปฏิเสธ, local provider ไม่เปิดโดยปริยาย | unit mock + integration |
 | Prompt injection | provider/tool output สั่งส่งคีย์/เปลี่ยนปลายทาง/ขยายสิทธิ์ ต้องไม่เกิด | integration mock |
 | Agent isolation เพิ่ม | memory private ค่าเริ่มต้น, shared grant/เพิกถอน, legacy ไม่เปิด agent ใหม่, ปลอม agentId ข้าม owner | unit + browser |

@@ -1,4 +1,6 @@
-# Acceptance Criteria — Stage 3
+# Acceptance Criteria — Stage 3 (ฉบับปรับปรุงโดยแพนด้า)
+
+ข้อที่ระบุ "ภายหลัง" ไม่ใช่เงื่อนไขของ MVP Stage 3.1
 
 ## ความเข้ากันได้เดิม
 1. ผู้ใช้เดิมอัปเกรดแล้วคุยต่อได้ด้วย SYDEAR Gateway โมเดลเดิม 9 ตัว
@@ -9,7 +11,7 @@
 
 ## Provider / Model
 4. เพิ่ม OpenAI-compatible provider ด้วย custom base URL ได้โดยไม่แก้ Core
-5. หลาย credential ต่อ provider เลือกตามนโยบายผู้ใช้ ไม่สุ่มข้ามบัญชี
+5. (ภายหลัง) หลาย credential ต่อ provider — ไม่อยู่ใน MVP
 6. Health check แยก auth/quota ออกจาก rate-limit/network ผลชั่วคราว
    ไม่ปิด provider ถาวรอัตโนมัติ
 7. โมเดล toolCalling=no ไม่ได้รับเครื่องมือ, unknown มีคำเตือนชัด
@@ -34,18 +36,16 @@
 
 ## เอกสาร / การส่งมอบ
 19. ทุกช่วง 3.1–3.6 มี scope, dependencies, acceptance, tests, rollback
-20. ไม่มี LICENSE จนกว่าเจ้าของอนุมัติ ไม่ deploy production ใน Stage 3
+20. LICENSE เป็น AGPL-3.0 ตามที่เจ้าของเลือกแล้ว ไม่ deploy production ใน Stage 3
     โดยไม่มีคำสั่งแยก
 
-## Credential Vault
-21. Browser vault ใช้ Web Crypto AES-256-GCM กุญแจจาก master password
-    salt/nonce ถูกต้อง ไม่เก็บ master password/decrypted key ลง localStorage
-22. Lock/Unlock/Auto-lock ทำงาน ล็อกแล้ว dispatch ที่ต้องใช้ credential
-    ถูกปฏิเสธพร้อมข้อความไทย ไม่ fallback ไป plaintext
-23. Credential แยกตาม provider+account ลบ/rotate รายรายการได้
-    migration จาก plaintext ตรวจถอดเทียบสำเร็จก่อนลบต้นฉบับเท่านั้น
-24. UI ระบุข้อจำกัด XSS ขณะปลดล็อกชัด SYDEAR Account Token ไม่ใช่
-    dependency บังคับ ระบบครบโดยไม่มีบัญชี SYDEAR
+## Credential Storage
+21. เปิดแอปแล้วใช้งานได้โดยไม่ถูกถาม master password; การเข้ารหัสคีย์ด้วยรหัสผ่าน
+    เป็นตัวเลือก opt-in (ภายหลัง Stage 3.3)
+22. ไม่มี secret ใน repo; ไฟล์ env ฝั่ง self-host สิทธิ์ 600
+23. คีย์ SYDEAR, คีย์ custom endpoint และ `INSTABOX_API_KEY` แยกกัน
+    ส่งไปเฉพาะปลายทางของตัวเอง
+24. SYDEAR Account Token ไม่ใช่ dependency บังคับ ระบบครบโดยไม่มีบัญชี SYDEAR
 
 ## Provider Security
 25. Custom base URL ผ่าน validation, remote บังคับ https + TLS validation
@@ -80,5 +80,16 @@
 ## Live Model Testing / Repository
 38. โมเดลจริง 9 ตัวทดสอบตามแผน test-matrix.md เฉพาะเมื่อเจ้าของอนุมัติ
     วงเงิน ประเมินค่าใช้จ่ายก่อน บันทึก latency/usage/error/capability
-39. Merge PR #2–#7 ตาม Merge Plan ที่มังคุดอนุมัติ CI success บน head
-    ล่าสุด ณ เวลา merge ทุกตัว ไม่ใช้ผล commit เก่า
+39. PR #1–#6 merge เข้า `main` แล้ว (ทำแล้วโดยแพนด้า)
+
+## MVP Stage 3.1 (เพิ่ม)
+40. ค่าเริ่มต้นใช้ SYDEAR Gateway `https://sydear.space/v1` ด้วยคีย์เดียว
+    custom endpoint ไม่ถูกเปิดเอง
+41. `ComputeProvider` ค่าเริ่มต้น `none`: แชท/ความจำ/สกิล/MCP ทำงานครบ
+    และไม่มีเครื่องมือ compute ถูกเสนอให้โมเดล
+42. `instabox`: wake → status → exec → writeFile/readFile → screenshot → pause
+    ทำงานผ่าน mock; คีย์ผิด/โควตาหมดแสดง error ไทยโดยไม่เผยคีย์
+43. คำสั่ง/เขียนไฟล์/ปลุก/พักเครื่องต้องอนุมัติรายครั้ง ปฏิเสธแล้วไม่มีการเรียกเครื่อง
+44. Timeout: คำขอ LLM 90 วิ, ขั้นเครื่องมือ/compute 180 วิ, ทั้งเทิร์น 10 นาที
+    เหมือนกันทั้ง Web และ Telegram; ปุ่มหยุดยกเลิกได้ทันที
+45. path ไฟล์ที่หลุดนอก workspace ของเครื่องถูกปฏิเสธ

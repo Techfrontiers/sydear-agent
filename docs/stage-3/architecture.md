@@ -1,200 +1,153 @@
-# Stage 3.0 — Architecture Audit & Target Architecture
+# Stage 3.0 — Architecture (ฉบับปรับปรุงโดยแพนด้า หลังรับช่วงต่อ)
 
-สถานะ: CONDITIONAL APPROVAL จากมังคุด (Stage 3.0 Finalization) เอกสารวางแผนเท่านั้น ยังไม่เริ่ม production implementation ของ Stage 3.1
-ฐาน: ปลาย PR #6 `9c489f2` (`stage-2/data-integrity-reliability`)
-ข้อเท็จจริงตอนเริ่มงาน: PR #2–#6 ยังไม่ merge เข้า `main` และไม่มีหลักฐาน
-Final Approval ในบริบทงานนี้ จึงไม่ merge เอง branch นี้ต่อจากปลาย PR #6
+สถานะ: เอกสารวางแผน ปรับตามทิศทางที่เจ้าของ (Sydear) ยืนยันเมื่อ 22 ธ.ค. 2026
+ยังไม่เริ่มเขียนโค้ด Stage 3.1
 
-## 1. ระบบปัจจุบัน (audit)
+## 0. การส่งมอบและการเปลี่ยนแปลงจากฉบับเดิม
 
-| ส่วน | ไฟล์ | ใช้ต่อได้ | ข้อจำกัด / technical debt |
-|---|---|---|---|
-| Agent loop | `src/agent.js` | ใช่ เป็นแกนกลาง ฉีด chat/registry/approval/history ได้ เพดาน 8 รอบ/8 เครื่องมือ ไม่ commit เทิร์นที่ขัดจังหวะ | `chat` ยังเป็นฟังก์ชันหลวม ไม่มี provider/model identity, usage, budget hook หรือ cancellation token ระดับงาน |
-| Gateway client | `src/gateway.js` | SSE parser, timeout 180 วิ, error ไทย, tool-call delta assembly ใช้เป็นต้นแบบ OpenAI-compatible adapter | hardcode `GATEWAY_BASE` และ `MODELS` 9 ตัว, คีย์เดียว, ไม่มี capability/health/rate-limit/fallback, error mapping ผูก SYDEAR |
-| Context/memory consent | `src/context.js`, `src/memory.js`, `src/legacy-migration.js` | ใช้ต่อทั้งชุด เป็นสัญญาความปลอดภัย Stage 2.4: exact-content approval, reviewed/latest แยกกัน, pending ไม่เข้า context, dispatch-boundary revalidation | scope ยังเป็นข้อความอิสระ ยังไม่ผูก agent profile; relevance เป็น keyword |
-| Storage | `src/storage.js`, IndexedDB/SQLite/memory adapters | ใช้ต่อ owner-scoped, transaction จริง, ปฏิเสธฟิลด์ลับ, migration รุ่น 2 | JSON record store, owner ยังเป็น `web-user`/owner เดียว, ไม่มี credential vault, ไม่มี agent/provider collections |
-| Sessions | `src/sessions.js` | ใช้ต่อ atomic append, dedupe, owner+channel isolation | session ยังไม่ผูก agentId/provider/model snapshot |
-| Tools/MCP/skills | `src/tools.js`, `src/mcp.js`, `src/skills.js` | descriptor-bound approval, generation invalidation, remote HTTPS MCP | skill ติดเครื่อง 2 ตัว, ไม่มี registry/permission policy ต่อ agent, MCP ไม่มี stdio/OAuth/reconnect |
-| Web UI | `index.html`, `src/app.js` | โทนสว่างพาสเทลม่วง, memory indicator, cross-tab sync | app.js เป็นตัวประกอบทุกอย่าง (475 บรรทัด), owner/model/key เป็นค่าเดี่ยวใน localStorage ไม่เข้ารหัส (ย้ายเข้า Encrypted Credential Vault ใน Stage 3.1), native confirm/prompt |
-| Telegram | `channels/telegram.js` | single-owner, offset/dedupe/replay policy ที่ทดสอบแล้ว | process เดียวต่อ token, โมเดล/คีย์จาก env ชุดเดียว, ไม่มี agent profile |
-| Tests/CI | `test/*.js`, GitHub Actions | 84 unit + 4 browser opt-in, mock ทั้งหมด, Docker smoke | ยังไม่ทดสอบ provider จริง/tool calling รายโมเดล |
+- มีนาและมังคุดหยุดงานและส่งมอบรีโปให้ **แพนด้า** รับผิดชอบต่อ
+- PR #1–#6 ถูก merge เข้า `main` แล้วตามลำดับ stack (#1 → #6) ด้วย merge commit
+  `main` อยู่ที่ `4510c75` (Merge PR #6) เนื้อหาไฟล์ตรงกับปลาย PR #6 `9c489f2` ทุกไฟล์
+  PR #7 เปลี่ยน base เป็น `main` แล้ว
+- เจ้าของเลือก **LICENSE = AGPL-3.0** (ไฟล์ `/LICENSE`, `package.json` ระบุ `AGPL-3.0-only`)
+- สิ่งที่ปรับใน Stage 3:
+  1. **SYDEAR Gateway First** — `https://sydear.space/v1` เป็นค่าเริ่มต้น คีย์เดียว เครดิตเดียว
+     custom OpenAI-compatible endpoint เป็นตัวเลือกขั้นสูงเท่านั้น
+  2. เพิ่ม **`ComputeProvider` แบบถอดเสียบได้**: `none` (ค่าเริ่มต้น) / `instabox` / `local`
+  3. ตัดความซับซ้อนที่มาก่อนเวลา: BYOK-first registry หลายเจ้า, vault หลายคีย์ที่บังคับ
+     master password ทุกครั้งที่เปิด, native provider adapter, `memoryGrants` สำหรับหลาย agent,
+     budget reservation แบบเต็มรูปแบบ (เลื่อนไปหลัง MVP)
+  4. แก้ timeout ที่ขัดกัน (180 วิ ใน `src/gateway.js` กับ 90 วิ ใน `channels/telegram.js`)
+     เป็นการแบ่งที่ชัดเจนข้อเดียว (หัวข้อ 6)
+  5. แบ่ง Stage 3.1 ให้ส่ง MVP ที่ใช้งานได้จริงก่อน (Web + Telegram + SYDEAR Gateway +
+     `ComputeProvider` พร้อม `none` และ `instabox`)
 
-หลักการ: ไม่รื้อส่วนที่ผ่านการทดสอบ Stage 2.4 โดยเฉพาะ memory consent,
-transaction isolation, Telegram replay policy การเปลี่ยนแปลง Stage 3 ต้อง
-เพิ่มชั้นรอบแกนเดิมและคงพฤติกรรมเดิมเป็นค่าเริ่มต้น (single agent,
-SYDEAR Gateway, โมเดลเดิม 9 ตัว) จนกว่าผู้ใช้จะตั้งค่าเอง
+## 1. ระบบปัจจุบัน (audit ย่อ)
+
+| ส่วน | ไฟล์ | ใช้ต่อ |
+|---|---|---|
+| Agent loop | `src/agent.js` | แกนกลาง เพดาน 8 รอบ/8 เครื่องมือ ไม่ commit เทิร์นที่ถูกขัดจังหวะ |
+| Gateway client | `src/gateway.js` | SSE parser, error ไทย, tool-call delta; base `https://sydear.space/v1` hardcode, timeout 180 วิ |
+| Telegram | `channels/telegram.js` | owner เดียว, offset/dedupe; ครอบทั้งเทิร์น agent ด้วย `AbortSignal.timeout(90000)` |
+| Memory consent | `src/context.js`, `src/memory.js`, `src/legacy-migration.js` | คงสัญญา Stage 2.4 ทั้งหมด |
+| Storage | `src/storage*.js` | owner-scoped, transaction, ปฏิเสธฟิลด์ลับ |
+| Skills/MCP | `src/skills.js`, `src/mcp.js`, `src/tools.js` | approval ผูก descriptor, remote HTTPS MCP |
+
+หลักการ: ไม่รื้อส่วนที่ผ่านการทดสอบ Stage 2.4 พฤติกรรมเดิมของผู้ใช้ต้องไม่เปลี่ยนโดยไม่ตั้งค่าเอง
 
 ## 2. สถาปัตยกรรมเป้าหมาย
-
-ชั้นจากนอกเข้าใน: Channel (Web/Telegram) → Application Service
-(agent profile, session, memory consent, permission, budget) →
-Agent Core (`runTurn` เดิม) → Provider Adapter Interface →
-OpenAI-compatible / Native adapter → ปลายทางภายนอก
-Credential อยู่ชั้นแยกและถูกฉีดเข้า adapter ตอน dispatch เท่านั้น
-Core ไม่รู้จักชื่อผู้ให้บริการ โมเดล หรือรูปแบบคีย์ใด ๆ
 
 ```mermaid
 flowchart TB
   subgraph Channels
     WEB[Web UI]
-    TG[Telegram]
+    TG[Telegram Bot]
   end
   subgraph App[Application Service]
-    PROFILE[Agent Profile]
     CONSENT[Memory Consent<br/>Stage 2.4]
-    PERM[Permission Policy<br/>default deny]
-    BUDGET[Usage & Budget]
-    SESSION[Sessions]
+    PERM[Tool Permission<br/>default deny ผลกระทบภายนอก]
+    USAGE[Usage log]
   end
   CORE[Agent Core<br/>runTurn]
-  REG[Provider Registry]
-  MREG[Model Capability Registry]
-  VAULT[Encrypted Credential Vault<br/>AES-256-GCM / env secrets]
-  subgraph Adapters
-    OAI[OpenAI-compatible Adapter]
-    NAT[Native Provider Adapter]
-  end
-  EXT1[SYDEAR Gateway<br/>ค่าเริ่มต้น]
-  EXT2[Custom Base URL]
-  EXT3[Native Provider API]
-  TOOLS[Skills / MCP Tools]
+  LLM[LLM Provider<br/>ค่าเริ่มต้น SYDEAR Gateway<br/>https://sydear.space/v1]
+  CUSTOM[Custom OpenAI-compatible<br/>ตัวเลือกขั้นสูง]
+  CP{{ComputeProvider}}
+  NONE[none<br/>ค่าเริ่มต้น ต้นทุนเครื่อง 0]
+  IB[instabox<br/>api.instabox.sh]
+  LOCAL[local<br/>เครื่องผู้ใช้ / Docker / BYOC]
+  TOOLS[Skills / MCP]
   STORE[(Storage<br/>IndexedDB / SQLite)]
 
   WEB --> App
   TG --> App
-  PROFILE --> CORE
-  CONSENT --> CORE
-  PERM --> CORE
-  BUDGET --> CORE
-  SESSION --> STORE
-  PROFILE --> STORE
-  CORE --> REG
-  REG --> MREG
-  REG --> OAI
-  REG --> NAT
-  VAULT -. ฉีดตอน dispatch .-> OAI
-  VAULT -. ฉีดตอน dispatch .-> NAT
-  OAI --> EXT1
-  OAI --> EXT2
-  NAT --> EXT3
+  App --> CORE
+  CORE --> LLM
+  CORE -. override เมื่อผู้ใช้ตั้งเอง .-> CUSTOM
   CORE --> TOOLS
+  CORE --> CP
+  CP --> NONE
+  CP --> IB
+  CP --> LOCAL
+  App --> STORE
 ```
 
-## 3. ลำดับการทำงานหนึ่งเทิร์น
+- **LLM**: SYDEAR Gateway เป็นค่าเริ่มต้นเสมอ ผู้ใช้ใส่คีย์ SYDEAR คีย์เดียว
+  custom endpoint เปิดได้จากหน้า "ขั้นสูง" เท่านั้น และต้องยืนยันปลายทางก่อนใช้ครั้งแรก
+- **Compute**: แยกจาก LLM โดยสิ้นเชิง ค่าเริ่มต้น `none` แชท + ความจำ + สกิล/MCP ใช้ได้โดยไม่มีเครื่อง
 
-```mermaid
-sequenceDiagram
-  actor U as ผู้ใช้
-  participant CH as Channel
-  participant APP as Application Service
-  participant CORE as Agent Core
-  participant AD as Provider Adapter
-  participant P as Provider
-  U->>CH: ส่งข้อความ
-  CH->>APP: agentId + sessionId + text
-  APP->>APP: โหลด profile, ตรวจ permission, reserve budget
-  Note over APP: provider consent ตั้งแต่ Stage 3.1<br/>ปลายทางใหม่ต้องยืนยันก่อน dispatch
-  APP->>APP: สร้าง context + memory consent (exact content)
-  alt ความจำยังไม่ตรวจหรือเปลี่ยน
-    APP-->>U: แสดงชุดที่จะส่ง ขอยืนยัน
-    U-->>APP: ยืนยัน / ปฏิเสธ
-  end
-  APP->>CORE: runTurn(chat=adapter.chat, registry, approval)
-  CORE->>AD: chat(messages, tools, signal)
-  AD->>P: request (credential ฉีดที่นี่เท่านั้น)
-  P-->>AD: stream deltas / tool calls / usage
-  AD-->>CORE: normalized result
-  opt tool call
-    CORE->>APP: ขออนุมัติตาม permission policy
-    APP-->>CORE: อนุมัติ / ปฏิเสธ
-  end
-  CORE-->>APP: คำตอบ + usage
-  APP->>APP: บันทึก session/usage แบบ atomic, reconcile reservation กับ actual usage
-  APP-->>U: คำตอบ
+## 3. SYDEAR Gateway First
+
+- ผู้ใช้ไทยเริ่มใช้ได้ด้วย: เปิดเว็บ → ใส่คีย์ SYDEAR Gateway → เลือกโมเดล → คุย
+- ค่าเริ่มต้นในโค้ด: `provider = "sydear"`, `baseUrl = "https://sydear.space/v1"`, โมเดลเดิม 9 ตัว
+- ไม่มีหน้าเลือกผู้ให้บริการหลายเจ้า, ไม่มี fallback ข้ามผู้ให้บริการใน MVP
+- Custom OpenAI-compatible endpoint (ขั้นสูง): เก็บ `baseUrl` + คีย์ของปลายทางนั้น
+  ใช้กฎความปลอดภัยเดิมของ custom base URL (https สำหรับ remote, ไม่ส่งคีย์ข้าม origin,
+  ยืนยันปลายทางก่อน dispatch) — ดู security-model.md
+
+## 4. ComputeProvider (แบบถอดเสียบได้)
+
+ดูสัญญาเต็มใน `compute-provider-spec.md` สรุป:
+
+```text
+interface ComputeProvider {
+  id: "none" | "instabox" | "local" | string
+  status(): Promise<ComputeStatus>          // stopped | starting | running | paused | unavailable
+  wake(): Promise<ComputeStatus>            // ปลุก/สร้างเครื่องเมื่อจำเป็น
+  exec(command, { cwd?, timeoutMs?, signal? }): Promise<ExecResult>
+  readFile(path): Promise<Uint8Array>
+  writeFile(path, data): Promise<void>
+  screenshot(): Promise<Uint8Array | null>  // null ถ้าไม่มี desktop
+  pause(): Promise<ComputeStatus>
+}
 ```
 
-## 4. ขอบเขต Stage 3
+| Provider | ความหมาย | ค่าใช้จ่ายฝั่ง Sydear |
+|---|---|---|
+| `none` | ไม่มีเครื่อง: แชท + ความจำ + สกิล/MCP | 0 |
+| `instabox` | InstaBox Firecracker microVM (Linux + Desktop/Chromium) ผ่าน `https://api.instabox.sh` ผู้ใช้สมัคร free tier ของ InstaBox เองตามคู่มือภาษาไทย และใส่ `INSTABOX_API_KEY` ของตัวเอง | 0 |
+| `local` | เครื่องของผู้ใช้ / Docker / BYOC | 0 |
 
-ทำ: provider/model registry, agent profiles, permission/isolation,
-usage/budget, integration tests ไม่ทำ: production deploy, เปลี่ยน API
-contract เดิมโดยพลการ, เพิ่ม dependency โดยไม่มีเหตุผล, LICENSE
-(รอเจ้าของอนุมัติ), skill registry เต็มรูปแบบ, BYOC implementation
+เพิ่มผู้ให้บริการเครื่องรายอื่นภายหลังได้โดย implement interface เดียวกัน ไม่ต้องแก้ Core
+เครื่องมือ compute ทุกตัวถือเป็นผลกระทบภายนอก: ต้องขออนุมัติผู้ใช้ก่อนรันคำสั่ง/เขียนไฟล์
 
-## 5. Encrypted Credential Vault (แนวทางหลัก)
+## 5. Credential & Secret Hygiene (ใช้งานได้จริง ไม่กวนผู้ใช้)
 
-- Browser: Web Crypto API, AES-256-GCM, กุญแจเข้ารหัส derive จาก
-  master password ของผู้ใช้ (KDF เช่น PBKDF2/Argon2-wasm ตามที่เลือกตอน
-  implement พร้อมพารามิเตอร์ที่บันทึกไว้) salt สุ่มเฉพาะ vault และ
-  nonce สุ่มทุกครั้งที่เข้ารหัส ห้ามใช้ nonce ซ้ำกับกุญแจเดียวกัน
-- Self-host: encrypted vault ไฟล์เดียวกัน หรือ environment secrets
-  (env file สิทธิ์ 600 / secret manager ของเครื่อง) อย่างใดอย่างหนึ่ง
-  ระบุชัดใน config ห้าม fallback เงียบไป plaintext
-- ไม่เก็บ master password และ decrypted key ลง localStorage/IndexedDB
-  decrypted อยู่ในหน่วยความจำเฉพาะช่วงปลดล็อก รองรับ Lock / Unlock /
-  Auto-lock (หมดเวลา, ปิดแท็บ, สลับผู้ใช้) ล็อกแล้วต้องลบกุญแจจากหน่วยความจำ
-- แยก credential ตาม provider + account (`credentialRef` ชี้รายการใน vault)
-  รองรับลบและเปลี่ยน (rotate) รายรายการโดยไม่กระทบรายการอื่น
-- Migration จาก plaintext เดิม: เข้ารหัสลง vault → ถอดรหัสตรวจเทียบค่าเดิม
-  สำเร็จก่อนจึงลบต้นฉบับ plaintext ล้มเหลวกลางทางเก็บต้นฉบับไว้และ retry ได้
-  ไม่สร้างรายการซ้ำ (idempotent ตาม credentialRef)
-- ข้อจำกัดที่ต้องสื่อสารผู้ใช้: encryption at rest ป้องกันไฟล์/เครื่องถูกอ่าน
-  ขณะล็อก แต่ป้องกัน XSS ขณะ vault ปลดล็อกไม่ได้ทั้งหมด สคริปต์ที่รันใน
-  origin เดียวกันอ่านกุญแจในหน่วยความจำหรือสั่งใช้ vault ได้ จึงต้องคง CSP,
-  ไม่โหลดสคริปต์ภายนอกโดยไม่จำเป็น และ auto-lock ระยะสั้น
-- SYDEAR Account Token เป็น optional future integration เท่านั้น
-  ไม่ใช่ dependency บังคับของ Stage 3 ระบบต้องทำงานครบโดยไม่มีบัญชี SYDEAR
+- ไม่มี secret ใน git: `.env` อยู่นอก repo, `.env.example` มีแต่ placeholder
+- Self-host/Telegram: อ่านคีย์จาก environment หรือไฟล์ env สิทธิ์ `600`
+- Web: เก็บคีย์ใน IndexedDB/localStorage ของเบราว์เซอร์ตามเดิม **ไม่บังคับถาม master password
+  ทุกครั้งที่เปิด** การเข้ารหัสด้วยรหัสผ่านเป็นตัวเลือก (opt-in) สำหรับเครื่องที่ใช้ร่วมกัน
+- คีย์เครื่อง (`INSTABOX_API_KEY`) แยกจากคีย์ SYDEAR Gateway และไม่ถูกส่งเข้า prompt/เครื่องที่รัน
+- คีย์ไม่ปรากฏใน log, error, export; storage เดิมปฏิเสธฟิลด์ลับอยู่แล้ว
 
-## 6. Provider Security (สรุป ดู security-model.md)
+## 6. Timeout (แก้ความขัดแย้ง 180 วิ vs 90 วิ)
 
-SSRF/DNS rebinding/redirect/credential forwarding ข้าม origin เป็นภัยหลัก
-ของ custom base URL โดยเฉพาะ self-host: ตรวจ URL, บังคับ TLS สำหรับ
-remote, ไม่ส่ง credential ข้าม origin ผ่าน redirect, local provider
-(เช่น localhost/LAN) เปิดได้เฉพาะตั้งค่าและอนุมัติชัดเจนแยกจาก remote
-โดยไม่ลดมาตรฐาน remote รายละเอียดและเกณฑ์รับงานใน security-model.md
-และ acceptance-criteria.md
+เดิม: `src/gateway.js` ใช้ 180 วินาทีต่อคำขอ LLM ส่วน `channels/telegram.js` ครอบทั้งเทิร์น
+agent ด้วย 90 วินาที ทำให้ Telegram ตัดงานก่อน gateway เอง
 
-## 7. Budget Reservation (สรุป ดู agent-spec.md)
+ข้อกำหนดใหม่ (ใช้ค่าเดียวกันทั้ง Web และ Telegram):
 
-ทุก dispatch ต้อง reserve งบก่อนส่ง ป้องกัน concurrent requests ใช้เกินเพดาน
-reconcile กับ actual usage เมื่อจบ usage ไม่ทราบหรือเทิร์นขาดกลางทางห้ามคืน
-reservation อัตโนมัติ strict budget ที่คำนวณเพดานค่าใช้จ่ายไม่ได้ให้ fail-closed
-fallback/retry ทุกครั้งต้อง reserve ใหม่ ห้ามหลบ budget policy
+| ขอบเขต | ค่าเริ่มต้น | ปรับได้ด้วย |
+|---|---|---|
+| คำขอ LLM หนึ่งครั้ง (ต่อ request) | **90 วินาที** | `SYDEAR_LLM_TIMEOUT_MS` |
+| ขั้นตอนเครื่องมือ/compute หนึ่งขั้น (`exec` ฯลฯ) | **180 วินาที** สูงสุด | `SYDEAR_TOOL_TIMEOUT_MS` |
+| ทั้งเทิร์น (ทุกรอบรวมกัน) | 10 นาที | `SYDEAR_TURN_TIMEOUT_MS` |
 
-## 8. Repository Closure — Dependency Map และ Merge Plan (รอมังคุดอนุมัติ)
+- ปุ่มหยุดของผู้ใช้ยกเลิกได้ทันทีทุกกรณี timeout ไม่แทนที่การยกเลิกของผู้ใช้
+- งาน compute ที่เกินเวลาให้ยกเลิกคำสั่งบนเครื่องถ้า provider รองรับ และรายงานสถานะจริง
+- จะปรับโค้ดให้ตรงข้อกำหนดนี้ใน Stage 3.1 (PR นี้เป็นเอกสาร)
 
-ตรวจจาก GitHub API และ git เมื่อ 22 ธ.ค. 2026 ทุก PR เป็น Draft เปิดอยู่
-ยังไม่ merge สักตัว โซ่ dependency เป็นเส้นเดียว:
+## 7. ขอบเขต Stage 3
 
-| PR | Base | Head | CI บน head ล่าสุด |
-|---|---|---|---|
-| #2 Stage 1 | `feature/agent-v02` `486abe0` | `stage-1/foundation-validation` `b256f4b` | success |
-| #3 Stage 2.1 | `stage-1/foundation-validation` `b256f4b` | `stage-2/storage-layer` `fb05582` | success (มี run เก่าค้าง in_progress 1 ตัว ไม่นับเป็นผล) |
-| #4 Stage 2.2 | `stage-2/storage-layer` `fb05582` | `stage-2/persistent-sessions` `0ba2680` | success |
-| #5 Stage 2.3 | `stage-2/persistent-sessions` `0ba2680` | `stage-2/long-term-memory` `666ce4e` | success |
-| #6 Stage 2.4 | `stage-2/long-term-memory` `666ce4e` | `stage-2/data-integrity-reliability` `9c489f2` | success |
-| #7 Stage 3.0 | `stage-2/data-integrity-reliability` `9c489f2` | `stage-3/architecture-and-planning` (commit ล่าสุดของ PR นี้) | ตรวจซ้ำหลัง push ทุกครั้ง |
+ทำ: MVP ที่ใช้งานได้จริง (Web + Telegram + SYDEAR Gateway + ComputeProvider `none`/`instabox`),
+จากนั้นค่อยเพิ่ม `local`, custom endpoint ขั้นสูง, usage/budget, agent profile
+ไม่ทำ: production deploy โดยไม่มีคำสั่งแยก, เปลี่ยน API contract เดิมโดยพลการ,
+ใช้เครดิตจริงทดสอบก่อนเจ้าของอนุมัติวงเงิน
 
-`main` อยู่ที่ `e3b002f` และเป็น ancestor ของ `feature/agent-v02`
-หมายเหตุ: PR #2 base เป็น `feature/agent-v02` ไม่ใช่ `main` แผน merge
-ต้องตัดสินก่อนว่า `feature/agent-v02` (งาน v0.2 ของมังคุด) จะเข้า main
-อย่างไร ห้ามข้ามขั้นนี้เงียบ ๆ
+## 8. สถานะ Repository
 
-ยืนยัน fail-closed persistent migration เมื่อไม่มี Web Locks: โค้ด
-`src/legacy-migration.js` ระบุและทำจริงว่า volatile storage (RAM fallback)
-ไม่ journal ไม่ activate ไม่ลบต้นฉบับ (`status: "volatile"`) สำเนาค้าง
-pending ใช้ไม่ได้ ส่วนเส้นทางไม่มี Web Locks ใช้ snapshot + journal checks
-และ UI save/delete ยกเลิก journal attempt ที่ค้าง ป้องกัน resurrection
-มี regression test `P1-06 concurrent migration without Web Locks` ใน
-`test/final-review-fixes.test.js` และชุด final-verification ครอบ crash/
-conflict ข้อจำกัดที่เหลือคือแก้ localStorage โดยตรงนอก UI ในหน้าต่างแคบ
-ระหว่างตรวจครั้งสุดท้ายกับลบต้นฉบับยังไม่มี atomicity ข้ามแท็บ
-(บันทึกใน docs/data-integrity.md แล้ว)
+| PR | สถานะ |
+|---|---|
+| #1–#6 | merged เข้า `main` แล้ว (merge commit ตามลำดับ) |
+| #7 | เปิดอยู่, base = `main`, เอกสาร Stage 3 ฉบับปรับปรุงนี้ |
 
-ลำดับ merge ที่เสนอ (ยังไม่ดำเนินการ รอมังคุดอนุมัติ Merge Plan):
-1. ตัดสินเส้นทาง `feature/agent-v02` → `main` ก่อน (merge หรือ rebase stack)
-2. Merge ตามลำดับ #2 → #3 → #4 → #5 → #6 ทีละตัว แต่ละตัวต้อง CI
-   success บน head commit ล่าสุด ณ เวลา merge ห้ามอาศัยผลทดสอบ commit เก่า
-   หาก base เปลี่ยนหลัง merge ตัวก่อน ให้ตรวจ diff/CI ใหม่ก่อนตัวถัดไป
-3. PR #7 (เอกสาร Stage 3.0) merge หลัง #6 หรือ rebase บน main ใหม่
-   แล้วตรวจ CI อีกครั้งก่อน merge
-4. Stage 3.1 เริ่มหลัง merge plan ได้รับอนุมัติและ stack ปิดเรียบร้อย
+branch `docs/independent-core-roadmap` เป็นร่างแผนอิสระที่แยกจาก stack ไม่ได้ merge

@@ -1,86 +1,51 @@
-# Roadmap — Stage 3.1 ถึง 3.6
+# Roadmap — Stage 3 (ฉบับปรับปรุงโดยแพนด้า)
 
-ทุกช่วง: branch แยก, Draft PR ต่อกันตาม dependency, mock เป็นหลัก
-ไม่ใช้เครดิตจริงโดยไม่ได้รับอนุญาต, ไม่ merge เข้า main เอง,
-เอกสารและเทสต์อัปเดตทุกช่วง rollback ทั่วไปคือปิดฟีเจอร์ด้วยค่าเริ่มต้น
-เดิมและกลับ branch ก่อนหน้า โดยข้อมูล migration ต้องอ่านย้อนได้หรือมีสำเนากู้คืน
+ทุกช่วง: branch แยก + PR, mock เป็นหลัก, ไม่ใช้เครดิตจริง/ไม่เรียก InstaBox จริงใน CI,
+ไม่ deploy production โดยไม่มีคำสั่งแยก, เอกสารและเทสต์อัปเดตทุกช่วง
 
-## 3.1 Provider Registry & Adapter
-- Scope: adapter interface, OpenAI-compatible adapter จาก gateway.js เดิม,
-  provider registry, custom base URL, หลาย credentialRef, health check,
-  rate limit ขั้นพื้นฐาน, SYDEAR เป็น provider ค่าเริ่มต้น,
-  **Encrypted Credential Vault** (Web Crypto AES-256-GCM / env secrets,
-  lock/auto-lock, migration จาก plaintext ตรวจก่อนลบต้นฉบับ),
-  **provider consent + provider security** (SSRF/DNS rebinding/redirect/
-  credential forwarding/TLS/CORS) มีผลตั้งแต่ช่วงนี้ ไม่รอ 3.4
-- Dependencies: Stage 2.4 ปลาย PR #6
-- Acceptance: พฤติกรรมเดิมไม่เปลี่ยนเมื่อใช้ค่าเริ่มต้น; เพิ่ม provider
-  จำลองตัวที่สองได้โดยไม่แก้ Core; คีย์ไม่ปรากฏใน log/error/export
-- Tests: mock provider สองเจ้า, stream/tool/error mapping, health
-  auth/quota/rate-limit แยกกัน, base URL ผิดรูป, SSRF/private IP,
-  DNS rebinding, redirect ข้าม origin ไม่พก credential, vault
-  lock/unlock/auto-lock, migration plaintext สำเร็จ/ล้มเหลว, XSS limitation note
-- Rollback: ค่าเริ่มต้นชี้ SYDEAR เดิม ปิด registry UI กลับทางเดิมได้
+## 3.1 MVP ที่ใช้งานได้จริง (ส่งก่อน)
 
-## 3.2 Model Registry & Capabilities
-- Scope: capability registry, โมเดล 9 ตัวเดิมครบ, UI เตือน tool calling
-  unknown/no, reasoning effort ต่อโมเดล
-- Dependencies: 3.1
-- Acceptance: โมเดลไม่รองรับเครื่องมือจะไม่ถูกเสนอเครื่องมือ;
-  เลือกโมเดลเดิมที่เก็บไว้ยังทำงาน
-- Tests: capability gating, โมเดลหายจาก registry, ค่าเก่าใน localStorage
-- Rollback: กลับไปรายการโมเดลคงที่เดิม
+**เป้าหมาย:** ผู้ใช้ไทยเปิดเว็บหรือ Telegram ใส่คีย์ SYDEAR Gateway แล้วใช้งานได้ทันที
+และเลือกต่อเครื่อง InstaBox ของตัวเองได้ถ้าต้องการ
 
-## 3.3 Agent Profiles & Configuration
-- Scope: agent CRUD, profile ค่าเริ่มต้นจากค่าปัจจุบัน, ผูก session/memory
-  scope/skill/MCP ต่อ agent, migration รุ่น 3
-- Dependencies: 3.1, 3.2
-- Acceptance: อัปเกรดแล้วผู้ใช้เดิมคุยต่อได้ทันที; agent A/B ข้อมูลไม่ปน;
-  ลบ agent ถามยืนยันและแยกผลต่อ session/memory ชัดเจน
-- Tests: migration idempotent + กู้คืน, isolation A/B, profile ผิดรูป
-- Rollback: สำเนาข้อมูลก่อน migration + branch เดิม
+Scope:
+- Web UI + Telegram Bot ใช้ SYDEAR Gateway เป็นค่าเริ่มต้น (`https://sydear.space/v1`) คีย์เดียว
+- `ComputeProvider` interface + `none` (ค่าเริ่มต้น) + `instabox` adapter (mock ในเทสต์)
+- เครื่องมือ compute ใน agent loop ผ่าน approval รายครั้ง เฉพาะเมื่อ provider ไม่ใช่ `none`
+- Timeout ตาม architecture.md หัวข้อ 6: LLM 90 วิ/คำขอ, tool/compute 180 วิ/ขั้น, ทั้งเทิร์น 10 นาที
+  ใช้เหมือนกันทั้ง Web และ Telegram
+- Secret hygiene: env file 600, ไม่มี secret ใน git, ไม่บังคับ master password ตอนเปิด
+- คู่มือภาษาไทย: เริ่มใช้ SYDEAR Gateway และสมัคร InstaBox free tier + ใส่ `INSTABOX_API_KEY`
+- LICENSE AGPL-3.0 (ทำแล้วบน `main`)
 
-## 3.4 Permissions & Isolation
-- Scope: permission policy (read-only ถาวรภายใต้ scope เพิกถอนได้,
-  external side effects ยืนยันรายครั้ง, unknown default deny,
-  ไม่เชื่อ MCP read-only declaration), อนุมัติผูก descriptor+arguments,
-  fallback อนุมัติรายคู่, consent ผูกปลายทาง (provider consent เริ่ม 3.1 แล้ว)
-- Dependencies: 3.3
-- Acceptance: เครื่องมือผลกระทบภายนอกไม่ทำงานโดยไม่อนุมัติ;
-  fallback ไม่เปลี่ยนปลายทางเงียบ; ปฏิเสธแล้วไม่มี request
-- Tests: deny/ask/readonly, เปลี่ยนปลายทางหลังอนุมัติ, fallback ก่อน/หลัง stream
-- Rollback: นโยบายเข้มสุด (ask ทุกเครื่องมือ) เป็นค่าเริ่มต้นปลอดภัย
+Dependencies: `main` หลัง merge PR #1–#6
 
-## 3.5 Usage & Budget Management
-- Scope: usage record ต่อเทิร์น, **budget reservation** (reserve ก่อน
-  dispatch, reconcile actual, unknown/interrupted ไม่คืนอัตโนมัติ,
-  strict fail-closed, fallback/retry reserve ใหม่), budget ต่อ agent/owner,
-  แสดงผล UI แยก estimated/actual, rate limit ต่อ provider/credential
-- Dependencies: 3.1, 3.3
-- Acceptance: ถึงเพดานแล้วปฏิเสธพร้อมเหตุผลไทย; usage ไม่ทราบไม่เดาตัวเลข;
-  ไม่สลับ provider เองเพื่อเลี่ยงเพดาน
-- Tests: usage ครบ/ขาด/ผิดรูป, เพดานวัน/เดือน, concurrent reservations
-  ไม่เกินเพดาน, interrupted ไม่คืน reservation, strict คำนวณไม่ได้ปฏิเสธ
-- Rollback: ปิด budget enforcement เหลือบันทึก usage อย่างเดียว
+Acceptance:
+- ผู้ใช้เดิมอัปเกรดแล้วคุยต่อได้ด้วยคีย์/โมเดล/ความจำ/session เดิม
+- ค่าเริ่มต้น `compute = none` แชท/ความจำ/สกิล/MCP ทำงานครบ ไม่มีเครื่องมือ compute โผล่
+- เลือก `instabox` แล้ว wake → exec → read/write file → screenshot → pause ทำงานผ่าน mock
+- คีย์ SYDEAR และ `INSTABOX_API_KEY` ไม่ปรากฏใน log/error/export/prompt
+- timeout ตรงตามข้อกำหนดทั้งสองช่องทาง
+- เทสต์เดิม Stage 1–2.4 ผ่านครบ ไม่ลดจำนวน
 
-## 3.6 Integration & Regression Testing
-- Scope: ชุดทดสอบรวมทุกช่วง, browser multi-tab, Telegram, Docker/CI,
-  เอกสาร handoff ให้มังคุดตรวจ
-- Dependencies: 3.1–3.5
-- Acceptance: เทสต์เดิม Stage 1–2.4 ผ่านครบไม่ลดจำนวน, skipped ไม่นับ passed,
-  acceptance criteria ทุกข้อมีหลักฐาน
-- Tests: ดู test-matrix.md
-- Rollback: ไม่ merge จนกว่ามังคุดอนุมัติ แต่ละ PR ถอยแยกได้
+Tests: unit mock สำหรับ provider/compute/timeout/redaction, Telegram mock, browser opt-in, CI + Docker
 
-## เงื่อนไขก่อน Stage 3.1 — Repository Closure
+Rollback: ปิด compute (`none`) และกลับ timeout เดิมได้ด้วย config; branch แยกถอยได้
 
-Merge Plan ของ PR #2–#7 (dependency map, CI บน head ล่าสุด, ลำดับ merge)
-อยู่ใน architecture.md หัวข้อ 8 รอมังคุดอนุมัติก่อนดำเนินการ merge ใด ๆ
-ห้าม merge โดยอาศัยผลทดสอบจาก commit เก่า และต้องตัดสินเส้นทาง
-`feature/agent-v02` → `main` ก่อน
+## 3.2 Compute เพิ่มเติม
+- `local` provider (เครื่องผู้ใช้ / Docker / BYOC ตาม docs/BYOC.md), หน้า Computer ในเว็บ
+- Telegram ใช้ compute ด้วยสิทธิ์เดียวกับเว็บ
 
-## แผนทดสอบโมเดลจริง 9 ตัว (ยังไม่ดำเนินการ)
+## 3.3 ตัวเลือกขั้นสูง
+- Custom OpenAI-compatible endpoint ในหน้า "ขั้นสูง" พร้อม validation/consent ปลายทาง
+- การเข้ารหัสคีย์ด้วยรหัสผ่านแบบ opt-in
 
-ทำใน Stage 3.6 หรือแยกเป็นงานเฉพาะเมื่อเจ้าของอนุมัติวงเงินเครดิตจริง
-ห้ามใช้เครดิตจริงก่อนอนุมัติวงเงิน รายละเอียดและตารางประเมินค่าใช้จ่าย
-ใน test-matrix.md หัวข้อ Live Model Testing
+## 3.4 Usage & Budget
+- บันทึก usage ต่อเทิร์น, เพดานต่อวัน/เดือนแบบง่าย, แสดง unknown เมื่อ provider ไม่รายงาน
+
+## 3.5 Agent Profiles (เมื่อจำเป็น)
+- หลาย agent ต่อเจ้าของ, แยก session/memory ตาม agent; shared memory grants ทำเมื่อมีหลาย agent จริง
+
+## 3.6 Integration & Regression
+- ชุดทดสอบรวม, browser multi-tab, Telegram, Docker/CI, handoff
+- ทดสอบโมเดลจริง 9 ตัวเฉพาะเมื่อเจ้าของอนุมัติวงเงินเครดิต

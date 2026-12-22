@@ -1,4 +1,6 @@
-# Security Model — Stage 3
+# Security Model — Stage 3 (ฉบับปรับปรุงโดยแพนด้า)
+
+แนวทาง: ความปลอดภัยที่ใช้งานได้จริงสำหรับผู้ใช้ทั่วไป ไม่บังคับถาม master password ทุกครั้งที่เปิด
 
 ## Trust Boundary
 
@@ -7,7 +9,7 @@ flowchart LR
   subgraph Trusted[เครื่องผู้ใช้ / self-host]
     UI[Web UI / Telegram process]
     CORE[Agent Core]
-    VAULT[Credential Vault]
+    VAULT[Key storage<br/>แยกจาก config]
     STORE[(IndexedDB / SQLite)]
   end
   subgraph Untrusted[ภายนอก ไม่น่าเชื่อถือ]
@@ -16,7 +18,7 @@ flowchart LR
     TOOLOUT[Tool Output]
   end
   UI --> CORE
-  VAULT -. ฉีดตอน dispatch เท่านั้น .-> CORE
+  VAULT -. ใช้ตอนส่ง request เท่านั้น .-> CORE
   CORE --> STORE
   CORE -->|เฉพาะเนื้อหาที่ยืนยันแล้ว| PROV
   CORE -->|หลังอนุมัติรายครั้ง| MCP
@@ -39,7 +41,10 @@ flowchart LR
 | เครื่องมือทำลายข้อมูล | MCP ลบไฟล์โดยไม่อนุมัติ | default deny, อนุมัติรายครั้งผูก descriptor+อาร์กิวเมนต์, generation invalidation เดิม |
 | Prompt injection จาก tool output | ผลเครื่องมือสั่งให้ส่งคีย์ | tool output เป็นข้อมูล, system prompt ย้ำ, permission ไม่ขยายตามเนื้อหา |
 | เผาเครดิตเงียบ | loop ไม่จบ, fallback วน | เพดานเทิร์นเดิม, budget ก่อน/หลัง dispatch, fallback ครั้งเดียวก่อน stream |
-| คีย์ในเบราว์เซอร์ถูกอ่าน | XSS, เครื่องร่วม | Encrypted Credential Vault (AES-256-GCM) เป็นแนวทางหลัก auto-lock; ข้อจำกัด: XSS ขณะปลดล็อกป้องกันไม่ได้ทั้งหมด ต้องคง CSP และไม่โหลดสคริปต์ภายนอก |
+| คีย์ในเบราว์เซอร์ถูกอ่าน | XSS, เครื่องร่วม | คง CSP, ไม่โหลดสคริปต์ภายนอก, แสดงคีย์แบบปิดบัง, ปุ่มลบคีย์; เข้ารหัสด้วยรหัสผ่านเป็นตัวเลือก (opt-in) สำหรับเครื่องใช้ร่วม |
+| คีย์เครื่องรั่วเข้า prompt/เครื่องที่รัน | compute tool ส่ง config | แยก `INSTABOX_API_KEY` จากคีย์ SYDEAR, ฉีดเฉพาะ header ไป `api.instabox.sh`, ไม่ส่งเข้าเครื่องหรือ prompt |
+| คำสั่งบนเครื่องทำลายข้อมูล | โมเดลสั่ง `rm`/เขียนไฟล์ | compute ที่เปลี่ยนสถานะต้องอนุมัติรายครั้ง แสดงคำสั่ง/ไฟล์ก่อนรัน, path จำกัดใน workspace |
+| เครื่องค้างเปิดเปลือง free tier | ลืม pause | auto-pause เมื่อว่าง, แสดงสถานะเครื่อง, ปุ่มพัก |
 | SSRF ผ่าน custom base URL | self-host ชี้ไป metadata IP/LAN | ปฏิเสธ private/link-local/metadata เป็นค่าเริ่มต้น ตรวจ IP หลัง resolve ทุกการเชื่อม local provider ต้องอนุมัติชัดเจนแยกธง |
 | DNS rebinding | host สาธารณะ resolve เป็น IP ภายในภายหลัง | ตรวจ IP ที่เชื่อมจริง ผูก/ตรวจซ้ำหลัง resolve และทุก redirect |
 | Redirect ข้าม origin | provider ตอบ 302 ไปปลายทางอื่นพร้อม header | ห้ามส่ง credential ข้าม origin ผ่าน redirect ปฏิเสธ redirect ข้าม origin สำหรับ request มี credential เป็นค่าเริ่มต้น |
@@ -61,22 +66,15 @@ flowchart LR
 
 ## Credential Handling
 
-- ระเบียน provider/agent/session/memory/export ห้ามมีค่า credential
-  มีเพียง `credentialRef` ชี้ไป vault
-- **Encrypted Credential Vault เป็นแนวทางหลัก** Browser ใช้ Web Crypto
-  API AES-256-GCM กุญแจ derive จาก master password salt สุ่มเฉพาะ vault
-  nonce สุ่มทุกการเข้ารหัส ไม่เก็บ master password/decrypted key ลง
-  localStorage รองรับ Lock/Unlock/Auto-lock แยก credential ตาม
-  provider+account ลบ/rotate รายรายการได้
-- Self-host ใช้ encrypted vault หรือ environment secrets (env file 600 /
-  secret manager) ระบุชัด ห้าม fallback เงียบไป plaintext
-- Migration จาก plaintext เดิมต้องเข้ารหัสและตรวจถอดเทียบสำเร็จก่อน
-  ลบต้นฉบับ ล้มเหลวเก็บต้นฉบับไว้ retry ได้ไม่ซ้ำ
-- ข้อจำกัด: encryption at rest ไม่ป้องกัน XSS ขณะ vault ปลดล็อกได้ทั้งหมด
-  สื่อสารผู้ใช้ชัด คง CSP ไม่โหลดสคริปต์ภายนอกโดยไม่จำเป็น auto-lock สั้น
+- ไม่มี secret ใน git: `.env` อยู่นอก repo, `.env.example` มีเฉพาะ placeholder
+- Self-host/Telegram: อ่านจาก environment หรือไฟล์ env สิทธิ์ `600` (Docker ใช้ volume `/data`)
+- Web: เก็บคีย์ในที่เก็บของเบราว์เซอร์ตามเดิม **ไม่บังคับ master password ทุกครั้งที่เปิดแอป**
+  การเข้ารหัสด้วยรหัสผ่าน (Web Crypto AES-GCM) เป็นตัวเลือกเปิดเอง
+- แยกคีย์ตามหน้าที่: คีย์ SYDEAR Gateway, คีย์ custom endpoint (ขั้นสูง), `INSTABOX_API_KEY`
+  ต่างส่งไปเฉพาะปลายทางของตัวเอง
+- ระเบียน config/session/memory/export ไม่มีค่าคีย์; storage เดิมปฏิเสธฟิลด์ลับ
+- แสดงคีย์แบบปิดบังเท่านั้น; error/log ผ่าน redaction
 - SYDEAR Account Token เป็น optional future integration ไม่ใช่ dependency บังคับ
-- แสดงคีย์แบบปิดบังเท่านั้น ห้ามแสดงค่าจริงซ้ำหลังบันทึก
-- health check และ error ทุกชนิดต้องผ่าน redaction ก่อน log/แสดงผล
 
 ## Permission Policy (สรุป)
 

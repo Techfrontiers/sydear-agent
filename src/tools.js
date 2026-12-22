@@ -1,40 +1,51 @@
 // Tool registry — one place where skill tools and MCP tools meet.
-// The agent loop asks the registry for OpenAI function schemas to send to
-// the model, and dispatches tool_calls back through it.
+// Approval metadata lives with the registered tool itself. Callers must never
+// infer an endpoint or owner from a tool name (server names may end in "_").
+let nextGeneration = 1;
 
 export class ToolRegistry {
-  #tools = new Map(); // name -> {schema, run}
+  #tools = new Map();
 
-  /**
-   * @param {string} name unique tool name (prefix MCP tools with server name)
-   * @param {object} schema OpenAI function schema {name, description, parameters}
-   * @param {(args:object)=>Promise<string>} run executes the tool, returns text
-   */
-  register(name, schema, run) {
+  register(name, schema, run, metadata = {}) {
     if (this.has(name) || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error("ชื่อเครื่องมือซ้ำหรือไม่ถูกต้อง");
-    this.#tools.set(name, { schema: { type: "function", function: schema }, run });
+    const descriptor = Object.freeze({
+      name,
+      kind: metadata.kind || "local",
+      serverName: metadata.serverName || null,
+      endpoint: metadata.endpoint || null,
+      remoteToolName: metadata.remoteToolName || null,
+      connectionId: metadata.connectionId || null,
+      generation: nextGeneration++,
+    });
+    this.#tools.set(name, {
+      schema: { type: "function", function: schema }, run, descriptor,
+      isActive: typeof metadata.isActive === "function" ? metadata.isActive : () => true,
+    });
+    return descriptor;
   }
 
-  /** OpenAI `tools` array for the chat request. */
-  schemas() {
-    return [...this.#tools.values()].map((t) => t.schema);
+  schemas() { return [...this.#tools.values()].map(t => t.schema); }
+  has(name) { return this.#tools.has(name); }
+  describe(name) { return this.#tools.get(name)?.descriptor || null; }
+
+  // An approval is valid only for the exact registration it was shown for,
+  // and only while that connection is still present and enabled.
+  isCurrent(name, descriptor) {
+    const tool = this.#tools.get(name);
+    return Boolean(tool && descriptor && tool.descriptor === descriptor && tool.isActive());
   }
 
-  has(name) {
-    return this.#tools.has(name);
-  }
+  unregister(name) { return this.#tools.delete(name); }
 
-  /** Run one tool call; errors come back as text so the model can recover. */
-  async call(name, argsJson, signal) {
+  async call(name, argsJson, signal, descriptor) {
     const tool = this.#tools.get(name);
     if (!tool) return `เครื่องมือ ${name} ไม่มีอยู่`;
+    if (descriptor && !this.isCurrent(name, descriptor))
+      return `เครื่องมือ ${name} ถูกปิดหรือเปลี่ยนปลายทางแล้ว ยกเลิกการเรียก`;
     let args = {};
     try { args = argsJson ? JSON.parse(argsJson) : {}; }
     catch { return `อาร์กิวเมนต์ของ ${name} ไม่ใช่ JSON ที่ถูกต้อง`; }
-    try {
-      return String(await tool.run(args, signal));
-    } catch (err) {
-      return `เครื่องมือ ${name} ทำงานพลาด: ${err?.message ?? err}`;
-    }
+    try { return String(await tool.run(args, signal)); }
+    catch (err) { return `เครื่องมือ ${name} ทำงานพลาด: ${err?.message ?? err}`; }
   }
 }

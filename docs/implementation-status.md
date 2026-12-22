@@ -1,6 +1,6 @@
 # สถานะการพัฒนา / Implementation Status
 
-อัปเดต: Stage 1 — Foundation & Validation (branch `stage-1/foundation-validation`)
+อัปเดต: Stage 1.1 — Review Fixes (branch `stage-1/foundation-validation`, PR #2)
 
 ## สิ่งที่มีอยู่แล้วจาก v0.2 preview
 

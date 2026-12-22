@@ -38,10 +38,13 @@ export async function runTurn({
       check();
       const { name, arguments: raw } = req.function;
       calls++;
-      if (!await approve(name, raw)) throw new Error("ยกเลิกงานก่อนเรียก " + name);
+      const descriptor = registry.describe ? registry.describe(name) : null;
+      if (!await approve(name, raw, descriptor)) throw new Error("ยกเลิกงานก่อนเรียก " + name);
       check();
+      if (descriptor && registry.isCurrent && !registry.isCurrent(name, descriptor))
+        throw new Error("ยกเลิกงาน เพราะเครื่องมือ " + name + " ถูกปิด ลบ หรือเปลี่ยนปลายทางแล้ว");
       onTool(name);
-      const output = await registry.call(name, raw, signal);
+      const output = await registry.call(name, raw, signal, descriptor);
       check();
       turn.push({ role: "tool", tool_call_id: req.id, content: String(output).slice(0, 16000) });
     }

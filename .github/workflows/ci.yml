@@ -24,8 +24,8 @@ jobs:
       - name: Docker smoke (missing config must fail clearly)
         run: |
           set +e
-          out=$(docker run --rm sydear-agent 2>&1)
+          docker run --rm sydear-agent > docker-smoke.out 2>&1
           code=$?
-          echo "$out"
-          test "$code" -ne 0
-          echo "$out" | grep -q "TELEGRAM_BOT_TOKEN"
+          set -e
+          cat docker-smoke.out
+          sh scripts/check-docker-smoke.sh "$code" docker-smoke.out

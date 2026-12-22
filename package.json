@@ -9,8 +9,8 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "for f in src/*.js channels/*.js test/*.js; do node --check \"$f\" || exit 1; done",
+    "check": "for f in src/*.js channels/*.js scripts/*.mjs test/*.js; do node --check \"$f\" || exit 1; done",
     "start:telegram": "node channels/telegram.js",
-    "serve:web": "python3 -m http.server 8080 --bind 127.0.0.1"
+    "serve:web": "node scripts/serve-web.mjs"
   }
 }

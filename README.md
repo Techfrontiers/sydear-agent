@@ -15,12 +15,12 @@ v0.2 preview · เว็บและ Telegram ใช้แกนเดียว
 
 ### เว็บ / Web
 
-ใช้ Python 3 เสิร์ฟเฉพาะไฟล์เว็บบนเครื่องตัวเอง ห้ามเสิร์ฟโฟลเดอร์ที่มีไฟล์ความลับ
+ใช้ static server ในโครงการ เสิร์ฟเฉพาะไฟล์เว็บตาม allowlist
+(`index.html`, `manifest.webmanifest`, `src/*.js`, `skills/*/skill.json`)
+ไฟล์อื่นใน repo เช่น `.env`, `.git`, tests และ channels อ่านผ่าน HTTP ไม่ได้
 
 ```sh
-web=$(mktemp -d)
-cp -R index.html manifest.webmanifest src skills "$web/"
-python3 -m http.server 8080 --bind 127.0.0.1 --directory "$web"
+npm run serve:web
 ```
 
 1. เปิด http://127.0.0.1:8080 ใส่ Gateway key ในตั้งค่า กดบันทึก

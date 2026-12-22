@@ -1,6 +1,6 @@
 # รายงานการทดสอบ / Testing Report
 
-Stage 1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
+Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 ทุกเทสต์ใช้ mock ไม่มีการเรียกบริการจริงและไม่ใช้เครดิตจริง
 
 ## ผลจริง
@@ -19,11 +19,14 @@ Stage 1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | Telegram | mock: เฉพาะเจ้าของแชทส่วนตัว, offset, /reset, นาฬิกา, config ผิดถูกปฏิเสธ | ผ่าน |
 | Docker build/container | เครื่องทดสอบนี้ไม่มี Docker จึง build ในเครื่องนี้ไม่ได้ แต่ GitHub Actions CI build image และ smoke test (รันโดยไม่มี config ต้อง fail พร้อมข้อความบอกตัวแปรที่ขาด) | ผ่านใน CI (workflow runs บน branch นี้สำเร็จ) ยังไม่ได้รันด้วย config จริง |
 | Telegram entry โดยไม่มี config | `node channels/telegram.js` | ออกด้วย error บอกตัวแปรที่ต้องตั้ง ตามที่คาด |
+| MCP approval target (Stage 1.1) | เซิร์ฟเวอร์ `demo` และ `demo_` พร้อมกัน ตรวจ descriptor และปลายทางที่เรียกจริง | ผ่าน แสดงและเรียก `demo-underscore.invalid` ถูกต้อง ปิดหลังยืนยันแล้วไม่เรียก |
+| Docker smoke checker | exit 0/1 × ข้อความถูก/ผิด 4 กรณี | ผ่านเฉพาะ exit ไม่ใช่ศูนย์และข้อความบอกตัวแปร |
+| Static web server | allowlist + HTTP จริงไฟล์ `.env`/`.git`/tests/channels/package.json | ไฟล์เว็บ 200 ไฟล์ภายใน 404 ทุกจุด |
+| เบราว์เซอร์จริง Chromium | CDP, viewport 1280 และ 360px, mock Gateway/MCP, ปฏิเสธ/อนุมัติ, สตรีมค้างแล้วกดหยุด, reload | ผ่านทั้งสองขนาด ไม่มี overflow แนวนอน คีย์คงอยู่หลัง reload |
 
 ## ข้อจำกัด
 
 - ไม่มี credentials จริง จึงไม่ได้ทดสอบ gateway จริง, MCP server จริง,
   Telegram จริง และไม่ได้วัดว่าโมเดลแต่ละตัวรองรับ tool calling จริงแค่ไหน
-- Web UI ยังไม่ได้ตรวจด้วยเบราว์เซอร์จริงทั้ง desktop และ mobile
-  (ตรวจผ่าน DOM double, การเสิร์ฟไฟล์จริง และ CSS แบบ static เท่านั้น)
+- เบราว์เซอร์จริงตรวจด้วย Chromium headless ผ่าน CDP และ mock เท่านั้น ยังไม่ใช่ Safari/อุปกรณ์จริง
 - Docker ยืนยัน build/container ได้จาก CI แล้ว แต่ยังไม่ได้รันด้วย config จริงบน VPS

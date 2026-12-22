@@ -24,6 +24,15 @@
 - Docker build ในเครื่องนี้ทำไม่ได้ (ไม่มี Docker) แต่ CI build + smoke ผ่านแล้ว
 - ยังไม่ได้ทดสอบบริการจริงและเบราว์เซอร์จริง รายละเอียดใน testing-report
 
+## Stage 1.1 (แก้ตามรีวิว PR #2)
+
+- [P1] MCP approval ผูก descriptor กับ Tool Registry ไม่เดาปลายทางจากชื่อ
+  ทดสอบ `demo`/`demo_` และปิดเซิร์ฟเวอร์หลังยืนยันแล้ว
+- [P2] Docker smoke ตรวจ exit code และข้อความผ่านสคริปต์แยก มีเทสต์ผ่าน/ไม่ผ่าน
+- [P2] `serve:web` เป็น allowlist static server ไฟล์ภายในได้ 404
+- เบราว์เซอร์จริง Chromium 1280/360px ด้วย mock Gateway/MCP ผ่าน
+  (อนุมัติ ปฏิเสธ สตรีมค้าง กดหยุด reload) timeout คงเดิม 180 วินาที
+
 ## ขอให้มังคุดตัดสิน
 
 1. เลือก LICENSE สำหรับโอเพนซอร์ส (ตอนนี้ไม่มีไฟล์)

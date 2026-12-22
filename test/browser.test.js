@@ -1790,3 +1790,211 @@ test("browser E2E: Core mode agent identity syncs across devices, prompt carries
   assert.ok(!JSON.stringify(status).includes("sk-syd-browser-identity-mock"));
 });
 
+
+
+// ---------- Web tools, voice input / read-aloud, chat search + export (real Chromium, Core mode) ----------
+
+const VOICE_MOCK = `
+window.__rec = []; window.__spoken = []; window.__cancels = 0; window.__downloads = []; window.__blobs = []; window.__revoked = [];
+class FakeRec { start() { window.__rec.push(this); } stop() { if (this.onend) this.onend(); } }
+window.SpeechRecognition = FakeRec;
+window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+Object.defineProperty(window, "speechSynthesis", { configurable: true, value: {
+  speak(u) { window.__spoken.push(u); }, cancel() { window.__cancels++; }, getVoices() { return []; } } });
+const realCreate = URL.createObjectURL.bind(URL), realRevoke = URL.revokeObjectURL.bind(URL);
+URL.createObjectURL = blob => { window.__blobs.push(blob); return realCreate(blob); };
+URL.revokeObjectURL = href => { window.__revoked.push(href); return realRevoke(href); };
+HTMLAnchorElement.prototype.click = function () { if (this.download) window.__downloads.push({ name: this.download, href: this.href }); };
+`;
+
+async function startWebCore(t) {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-web-"));
+  const bodies = [];
+  let counter = 0;
+  const gw = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    bodies.push(data);
+    const lastUserIndex = data.messages.map(m => m.role).lastIndexOf("user");
+    const userText = typeof data.messages[lastUserIndex]?.content === "string" ? data.messages[lastUserIndex].content : "";
+    const toolCount = data.messages.slice(lastUserIndex + 1).filter(m => m.role === "tool").length;
+    const call = (name, args) => ({ tool_calls: [{ index: 0, id: "w" + bodies.length + name, function: { name, arguments: JSON.stringify(args) } }] });
+    let delta;
+    if (userText.includes("WEB_OK")) {
+      delta = toolCount === 0 ? call("web_search", { query: "ข่าว SYDEAR", limit: 2 })
+        : toolCount === 1 ? call("web_fetch", { url: "https://example.com/a?x=1&y=2", max_chars: 300 })
+        : { content: "สรุปจากเว็บแล้ว **ตัวหนา** ดูที่ https://example.com/a" };
+    } else if (userText.includes("WEB_BLOCKED")) {
+      delta = toolCount === 0 ? call("web_fetch", { url: "http://127.0.0.1:22/" }) : { content: "ปฏิเสธแล้ว" };
+    } else {
+      delta = { content: "คำตอบหมายเลข-" + (++counter) + " : " + userText };
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write("data: " + JSON.stringify({ choices: [{ delta, finish_reason: "stop" }] }) + "\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  const gwPort = await new Promise(resolve => gw.listen(0, "127.0.0.1", () => resolve(gw.address().port)));
+  const outbound = [];
+  const runtime = await createCoreRuntime({
+    env: { SYDEAR_CORE_AUTH_MODE: "local", SYDEAR_CORE_MASTER_KEY: "77".repeat(32),
+      SYDEAR_GATEWAY_INTERNAL_URL: "http://127.0.0.1:" + gwPort },
+    dbPath: join(dir, "core.db"), startRoutines: false, log: { warn() {}, error() {} },
+    webLookup: async () => ["93.184.216.34"],
+    webFetchImpl: async (url, opts) => {
+      outbound.push(String(url));
+      if (String(url).startsWith("https://html.duckduckgo.com/"))
+        return new Response('<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1%26y%3D2">ข่าว SYDEAR วันนี้</a>' +
+          '<a class="result__snippet">สรุปข่าวล่าสุด</a>', { headers: { "content-type": "text/html" } });
+      return new Response("<html><head><title>หน้าทดสอบ</title></head><body><p>เนื้อหาจากหน้าเว็บ</p><script>x()<\/script></body></html>",
+        { headers: { "content-type": "text/html" } });
+    },
+  });
+  runtime.store.saveSydearKey("local-owner", "sk-syd-browser-web-mock-0001");
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const page = await launch();
+  t.after(async () => { page.proc.kill(); gw.close(); await runtime.close(); rmSync(dir, { recursive: true, force: true }); });
+  await page.send("Page.enable"); await page.send("Runtime.enable");
+  await page.send("Page.addScriptToEvaluateOnNewDocument", { source: VOICE_MOCK });
+  const ready = "document.body?.dataset?.appReady === '1' && document.querySelectorAll('#model option').length > 1";
+  await page.send("Page.navigate", { url: "http://127.0.0.1:" + corePort + "/" });
+  await page.waitFor(ready, "loaded");
+  const sendText = async text => {
+    await page.evaluate("(() => { const i = document.getElementById('input'); i.value = " + JSON.stringify(text) +
+      "; i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('send').click(); })()");
+    await page.waitFor("!document.getElementById('send').hidden", "turn done: " + text);
+  };
+  return { ...page, runtime, bodies, outbound, sendText, corePort, base: "http://127.0.0.1:" + corePort + "/", ready };
+}
+
+test("browser E2E: web_search + web_fetch run without a popup, SSRF target is refused, prompt advertises the tools",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const ctx = await startWebCore(t);
+  const { evaluate, waitFor, bodies, outbound, sendText } = ctx;
+  await evaluate("document.getElementById('model').value = 'glm-5.3-flash';document.getElementById('model').dispatchEvent(new Event('change'))");
+  await sendText("WEB_OK ช่วยหาข่าวให้หน่อย");
+  assert.equal(await evaluate("!!document.querySelector('.swal2-popup')"), false, "no confirmation popup for web tools");
+  assert.equal(await evaluate("window.__confirmTexts === undefined || window.__confirmTexts.length === 0"), true);
+  const first = bodies[0];
+  assert.ok(first.tools.some(x => x.function.name === "web_search"));
+  assert.ok(first.tools.some(x => x.function.name === "web_fetch"));
+  assert.match(first.messages[0].content, /web_search/);
+  assert.match(first.messages[0].content, /web_fetch/);
+  assert.equal(bodies.length, 3);
+  const searchResult = JSON.parse(bodies[1].messages.at(-1).content);
+  assert.equal(searchResult.results[0].url, "https://example.com/a?x=1&y=2");
+  assert.equal(searchResult.results[0].title, "ข่าว SYDEAR วันนี้");
+  const fetchResult = JSON.parse(bodies[2].messages.at(-1).content);
+  assert.equal(fetchResult.title, "หน้าทดสอบ");
+  assert.equal(fetchResult.content, "เนื้อหาจากหน้าเว็บ");
+  assert.equal(outbound.length, 2);
+  assert.match(await evaluate("document.querySelector('#chat .msg.assistant:not(.tool):last-child').textContent"), /สรุปจากเว็บแล้ว/);
+
+  // SSRF: the model asks for a private address, the server refuses and nothing leaves.
+  await sendText("WEB_BLOCKED ลองเปิดเครื่องภายใน");
+  const refused = bodies.at(-1).messages.at(-1).content;
+  assert.match(refused, /ปฏิเสธการเข้าถึง URL นี้/);
+  assert.equal(outbound.length, 2, "the private URL was never requested");
+  assert.equal(await evaluate("!!document.querySelector('.swal2-popup')"), false);
+});
+
+test("browser E2E: microphone button, recording pulse, transcript into the input, and read-aloud toggle",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const ctx = await startWebCore(t);
+  const { evaluate, waitFor, send, sendText } = ctx;
+  const mic = await evaluate("(() => { const b = document.getElementById('micBtn'); return { label: b.getAttribute('aria-label'), title: b.title, inForm: b.closest('#composer') === document.getElementById('composer'), recording: b.classList.contains('recording') }; })()");
+  assert.deepEqual(mic, { label: "พูดเพื่อพิมพ์ข้อความ", title: "พูดเพื่อพิมพ์ข้อความ", inForm: true, recording: false });
+
+  await evaluate("document.getElementById('input').value = 'ก่อนหน้า'; document.getElementById('micBtn').click()");
+  await waitFor("window.__rec.length === 1", "recognition started");
+  assert.equal(await evaluate("window.__rec[0].lang + '|' + window.__rec[0].interimResults + '|' + window.__rec[0].continuous"), "th-TH|true|false");
+  assert.equal(await evaluate("document.getElementById('micBtn').classList.contains('recording')"), true);
+  assert.equal(await evaluate("document.getElementById('micBtn').getAttribute('aria-pressed')"), "true");
+  assert.equal(await evaluate("getComputedStyle(document.getElementById('micBtn')).animationName"), "micPulse");
+  await evaluate("window.__rec[0].onresult({ results: [Object.assign([{ transcript: 'สวัสดีครับ' }], { isFinal: false })] })");
+  assert.equal(await evaluate("document.getElementById('input').value"), "ก่อนหน้า สวัสดีครับ");
+  await evaluate("window.__rec[0].onresult({ results: [Object.assign([{ transcript: 'สวัสดีครับ ทดสอบเสียง' }], { isFinal: true })] }); window.__rec[0].onend()");
+  assert.equal(await evaluate("document.getElementById('input').value"), "ก่อนหน้า สวัสดีครับ ทดสอบเสียง");
+  assert.equal(await evaluate("document.getElementById('micBtn').classList.contains('recording')"), false);
+  // permission denied -> formal Thai toast
+  await evaluate("document.getElementById('micBtn').click()");
+  await waitFor("window.__rec.length === 2", "second recognition");
+  await evaluate("window.__rec[1].onerror({ error: 'not-allowed' })");
+  await waitFor("document.getElementById('toast').textContent.includes('ไมโครโฟน')", "denied toast");
+  assert.equal(await evaluate("document.getElementById('micBtn').classList.contains('recording')"), false);
+
+  // read-aloud button beside "คัดลอก" on assistant answers
+  await evaluate("document.getElementById('input').value = ''");
+  await sendText("WEB_OK ขอสรุป");
+  const row = await evaluate("[...document.querySelectorAll('#chat .msg.assistant:not(.tool):last-child .meta-row button')].map(b => b.textContent)");
+  assert.deepEqual(row, ["ฟังคำตอบ", "คัดลอก"]);
+  await evaluate("document.querySelector('#chat .msg.assistant:not(.tool):last-child .speak-btn').click()");
+  assert.equal(await evaluate("document.querySelector('.speak-btn').textContent"), "หยุดอ่าน");
+  const spoken = await evaluate("window.__spoken.map(u => u.text + '|' + u.lang)");
+  assert.deepEqual(spoken, ["สรุปจากเว็บแล้ว ตัวหนา ดูที่|th-TH"]);
+  await evaluate("document.querySelector('.speak-btn').click()");
+  assert.equal(await evaluate("document.querySelector('.speak-btn').textContent"), "ฟังคำตอบ");
+  assert.ok(await evaluate("window.__cancels") >= 1);
+
+  // mobile: the extra button must not break the composer
+  await send("Emulation.setDeviceMetricsOverride", { width: 360, height: 800, deviceScaleFactor: 1, mobile: true });
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true);
+  assert.ok(await evaluate("document.getElementById('input').getBoundingClientRect().width") > 90);
+});
+
+test("browser E2E: chat history search (title + message body + snippet) and Markdown export",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const ctx = await startWebCore(t);
+  const { evaluate, waitFor, sendText } = ctx;
+  const ui = await evaluate("(() => ({ ph: document.getElementById('sessionSearch').placeholder, exp: document.getElementById('exportChat').textContent, inPanel: !!document.getElementById('sessionSearch').closest('details').querySelector('#exportChat') }))()");
+  assert.deepEqual(ui, { ph: "ค้นหาประวัติแชท...", exp: "ส่งออกแชท (.md)", inPanel: true });
+  await evaluate("document.getElementById('model').value = 'glm-5.3-flash';document.getElementById('model').dispatchEvent(new Event('change'))");
+
+  // nothing to export yet
+  await evaluate("document.getElementById('exportChat').click()");
+  await waitFor("document.getElementById('toast').textContent.includes('ยังไม่มีข้อความ')", "empty export notice");
+  assert.equal(await evaluate("window.__downloads.length"), 0);
+
+  await sendText("เรื่องแรก alpha-unique");
+  await evaluate("document.getElementById('newSession').click()");
+  await waitFor("document.querySelectorAll('#chat .msg').length === 0", "new room");
+  await sendText("เรื่องที่สอง beta-unique");
+  await waitFor("document.querySelectorAll('#sessions .row').length === 2", "two rooms");
+
+  const search = async q => {
+    await evaluate("(() => { const s = document.getElementById('sessionSearch'); s.value = " + JSON.stringify(q) + "; s.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    await new Promise(r => setTimeout(r, 300));
+  };
+  await search("ALPHA-UNIQUE");   // case-insensitive, matches title and message
+  await waitFor("document.querySelectorAll('#sessions .row').length === 1", "title/body match");
+  assert.match(await evaluate("document.querySelector('#sessions .row .session-snippet').textContent"), /alpha-unique.*ตรงกัน \d+ รายการ/);
+  await search("หมายเลข-2");       // only in the assistant answer of room 2, not in any title
+  await waitFor("document.querySelectorAll('#sessions .row').length === 1", "body-only match");
+  assert.match(await evaluate("document.querySelector('#sessions .row button').textContent"), /^● /, "the open room is the match");
+  assert.match(await evaluate("document.querySelector('#sessions .row .session-snippet').textContent"), /คำตอบหมายเลข-2/);
+  assert.match(await evaluate("document.getElementById('sessionState').textContent"), /พบ 1 ห้องสนทนา/);
+  await search("ไม่มีคำนี้แน่นอน");
+  await waitFor("document.querySelectorAll('#sessions .row').length === 0", "no match");
+  assert.equal(await evaluate("document.getElementById('sessionState').textContent"), "ไม่พบห้องสนทนาที่ตรงกับคำค้นหา");
+  await search("");
+  await waitFor("document.querySelectorAll('#sessions .row').length === 2", "cleared search");
+  assert.equal(await evaluate("document.querySelectorAll('#sessions .session-snippet').length"), 0);
+
+  // export the open conversation (room 2) as Markdown through Blob + object URL
+  await evaluate("document.getElementById('exportChat').click()");
+  await waitFor("window.__downloads.length === 1", "download started");
+  const file = await evaluate("window.__downloads[0].name");
+  assert.match(file, /^เรื่องที่สอง-beta-unique\.md$/);
+  const md = await evaluate("window.__blobs.at(-1).text()");
+  assert.equal(await evaluate("window.__blobs.at(-1).type"), "text/markdown;charset=utf-8");
+  assert.match(md, /^# เรื่องที่สอง beta-unique\n/);
+  assert.match(md, /ส่งออกเมื่อ: \d{4}-\d{2}-\d{2} \d{2}:\d{2} \(Asia\/Bangkok, UTC\+7\)/);
+  assert.match(md, /## ผู้ใช้\n\nเรื่องที่สอง beta-unique/);
+  assert.match(md, /## SYDEAR Agent\n\nคำตอบหมายเลข-2/);
+  assert.ok(!md.includes("เรื่องแรก"), "only the active conversation is exported");
+  await waitFor("window.__revoked.length === 1", "object URL revoked");
+  assert.equal(await evaluate("window.__revoked[0] === window.__downloads[0].href"), true);
+});

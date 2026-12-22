@@ -396,6 +396,12 @@
     color:var(--accent-2);border:1px solid var(--hairline);box-shadow:none;cursor:pointer}
   .attach-btn:hover:not(:disabled){background:var(--lavender)}
   .attach-btn svg{width:20px;height:20px}
+  .mic-btn.recording{background:var(--danger-soft);color:var(--danger);border-color:#FECDD3;animation:micPulse 1.3s ease-in-out infinite}
+  @keyframes micPulse{0%{box-shadow:0 0 0 0 rgba(225,29,72,.45)}70%{box-shadow:0 0 0 12px rgba(225,29,72,0)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0)}}
+  @media (prefers-reduced-motion:reduce){.mic-btn.recording{animation:none}}
+  .copy-btn.speaking{color:var(--accent-2);background:var(--surface-soft)}
+  #sessions .row .session-snippet{flex-basis:100%;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+  #sessionSearch{flex:1;min-width:140px}
   .attach-tray{display:flex;gap:8px;max-width:860px;width:100%;margin:0 auto 8px;overflow-x:auto;padding:2px 2px 4px;scrollbar-width:thin}
   .attach-tray[hidden]{display:none}
   .attach-chip{position:relative;flex:none;display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--border);
@@ -569,8 +575,9 @@
       บันทึกประวัติการสนทนาไว้ในเบราว์เซอร์นี้ (หากปิดการบันทึก ประวัติจะถูกลบเมื่อปิดหน้า)</label>
     <p id="sessionSyncNote" class="sync-note core-only" role="status">ประวัติการสนทนาจะถูกซิงค์กับเซิร์ฟเวอร์อัตโนมัติเมื่อเข้าสู่ระบบ สามารถเปิดดูและสนทนาต่อได้จากทุกอุปกรณ์</p>
     <div class="row">
-      <input id="sessionSearch" type="text" placeholder="ค้นหาห้องสนทนา" aria-label="ค้นหาห้องสนทนา">
+      <input id="sessionSearch" type="text" placeholder="ค้นหาประวัติแชท..." aria-label="ค้นหาประวัติแชท" autocomplete="off">
       <button id="newSession" type="button">ห้องใหม่</button>
+      <button id="exportChat" type="button">ส่งออกแชท (.md)</button>
     </div>
     <div id="sessions" class="row" style="display:grid"></div>
     <p id="sessionState" role="status"></p>
@@ -861,6 +868,7 @@
   <input id="attachInput" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.json,.csv,.tsv,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.htm,.css,.xml,.yaml,.yml,.log,.sql,.sh,.bash,.toml,.ini,.cfg,.conf,.env,.svg,text/*">
   <button id="memoryIndicator" type="button">ความจำ: ไม่มี</button>
   <textarea id="input" rows="1" placeholder="พิมพ์ข้อความ..." aria-label="พิมพ์ข้อความถึงผู้ช่วย AI"></textarea>
+  <button class="attach-btn mic-btn" id="micBtn" type="button" aria-label="พูดเพื่อพิมพ์ข้อความ" title="พูดเพื่อพิมพ์ข้อความ" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg></button>
   <button id="stop" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>หยุด</button>
   <button class="send-btn" id="send" type="submit" aria-label="ส่ง" title="ส่ง"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </form>

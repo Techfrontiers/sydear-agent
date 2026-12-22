@@ -27,6 +27,9 @@ import {
   approveTool, confirmDialog, confirmWithContent, infoDialog, promptDialog, readAllowAlways, resetAllowAlways,
 } from "./dialogs.js";
 import { formatScheduleThai } from "./routines.js";
+import { registerWebTools } from "./web-tools.js";
+import { createVoiceController, SPEAK_LABEL } from "./voice.js";
+import { filterSessions, formatSessionMarkdown, safeExportFilename } from "./chat-export.js";
 import {
   AGENT_NAME_MAX_CHARS, AGENT_PERSONA_MAX_CHARS, DEFAULT_AGENT_NAME,
   identitySystemPrompt, normalizeAgentName, normalizeAgentPersona, registerAccountStatusTool,
@@ -527,7 +530,18 @@ function addAssistantFooter(el, metaText) {
   if (!richDom()) { el.append(meta); return; }
   const row = document.createElement("div");
   row.className = "meta-row";
-  row.append(meta, copyButton("คัดลอก", () => el.rawText || ""));
+  row.append(meta);
+  if (voice.speechSupported) {
+    const speakBtn = document.createElement("button");
+    speakBtn.type = "button";
+    speakBtn.className = "copy-btn speak-btn";
+    speakBtn.textContent = SPEAK_LABEL;
+    speakBtn.setAttribute?.("aria-label", SPEAK_LABEL);
+    speakBtn.setAttribute?.("aria-pressed", "false");
+    speakBtn.onclick = e => { e?.stopPropagation?.(); voice.speak(el.rawText || "", speakBtn); };
+    row.append(speakBtn);
+  }
+  row.append(copyButton("คัดลอก", () => el.rawText || ""));
   el.append(row);
 }
 
@@ -906,15 +920,27 @@ $("persistHistory").onchange = async () => {
   localStorage.setItem(persistKey, $("persistHistory").checked ? "on" : "off");
   await renderSessions();
 };
+let renderSessionsSeq = 0;
 async function renderSessions() {
   const box = $("sessions");
+  const seq = ++renderSessionsSeq;
   box.replaceChildren();
   if (!persistOn()) {
     $("sessionState").textContent = "ประวัติถาวรปิดอยู่ เปิดสวิตช์ด้านบนเพื่อบันทึกห้องสนทนา";
     return;
   }
-  const rows = await sessions.search($("sessionSearch").value || "");
-  $("sessionState").textContent = rows.length ? "" : "ยังไม่มีห้องสนทนาที่บันทึกไว้";
+  const query = String($("sessionSearch").value || "").trim();
+  const hits = new Map();
+  let rows;
+  if (query) {
+    // ค้นทั้งชื่อห้องและเนื้อหาข้อความ แล้วแสดงตัวอย่างข้อความที่ตรง
+    const found = filterSessions(await sessions.corpus(), query);
+    for (const f of found) hits.set(f.session.id, f);
+    rows = found.map(f => f.session);
+  } else rows = await sessions.list();
+  if (seq !== renderSessionsSeq) return; // a newer render superseded this one
+  $("sessionState").textContent = rows.length ? (query ? "พบ " + rows.length + " ห้องสนทนาที่ตรงกับคำค้นหา" : "")
+    : (query ? "ไม่พบห้องสนทนาที่ตรงกับคำค้นหา" : "ยังไม่มีห้องสนทนาที่บันทึกไว้");
   for (const session of rows) {
     const row = document.createElement("div");
     row.className = "row";
@@ -942,6 +968,13 @@ async function renderSessions() {
       renderSessions();
     };
     row.append(open, rename, remove);
+    const hit = hits.get(session.id);
+    if (hit) {
+      const note = document.createElement("small");
+      note.className = "session-snippet";
+      note.textContent = (hit.snippet ? hit.snippet + " · " : "") + "ตรงกัน " + hit.matchCount + " รายการ";
+      row.append(note);
+    }
     box.append(row);
   }
 }
@@ -1067,6 +1100,29 @@ $("newSession").onclick = async () => {
   await openSession(session.id, { syncActive: false });
 };
 $("sessionSearch").oninput = () => renderSessions();
+// ส่งออกห้องสนทนาที่เปิดอยู่เป็นไฟล์ Markdown (.md) ด้วย Blob + object URL
+$("exportChat").onclick = async () => {
+  const messages = history.filter(m => m && (m.role === "user" || m.role === "assistant"));
+  if (!messages.length) { showToast("ยังไม่มีข้อความในห้องสนทนานี้ให้ส่งออก"); return; }
+  const saved = activeSessionId ? await sessions.get(activeSessionId).catch(() => null) : null;
+  const firstUser = messages.find(m => m.role === "user");
+  const firstText = firstUser ? contentText(firstUser.content).replace(/\s+/g, " ").trim().slice(0, 60) : "";
+  const title = (saved?.title && saved.title !== "แชทใหม่" ? saved.title : "") || firstText || "แชทใหม่";
+  const markdown = formatSessionMarkdown({ title, messages: history },
+    { agentName: agentIdentity.agentName, exportedAt: new Date() });
+  const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = safeExportFilename(title);
+  link.rel = "noopener";
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  showToast("ส่งออกแชทเป็นไฟล์ Markdown แล้ว");
+};
 renderSessions();
 restored = restoreActiveSession();
 
@@ -1102,6 +1158,8 @@ $("composer").onsubmit = async e => {
       localStorage.setItem(CUSTOM_ORIGIN_STORAGE, origin);
     }
   }
+  voice.stopListening();
+  voice.stopSpeaking();
   current = new AbortController();
   const model = modelEl.value;
   const timeouts = envTimeouts();
@@ -1160,6 +1218,11 @@ $("composer").onsubmit = async e => {
       getActiveModel: () => model,
       getAgentName: () => agentIdentity.agentName,
     });
+    // web_search / web_fetch: อ่านอย่างเดียว อนุมัติอัตโนมัติ (kind "local") ทำงานผ่าน Core Server เมื่อเข้าสู่ระบบ
+    registerWebTools(registry, coreSyncActive() ? {
+      search: (query, limit) => coreClient.webSearch(query, limit),
+      fetchPage: (url, maxChars) => coreClient.webFetch(url, maxChars),
+    } : {});
     const candidate = memoryCandidate(text);
     if (candidate && autoLearn) {
       // Auto-learning ON: save the explicit "จำไว้ว่า" fact without a popup.
@@ -1415,15 +1478,36 @@ globalThis.addEventListener?.("storage", event => {
 });
 renderToolPermissions();
 
-function showToast(text) {
+function showToast(text, ms = 2200) {
   const toast = $("toast");
   if (!toast || !text) return;
   toast.textContent = text;
   toast.classList?.add?.("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList?.remove?.("show"), 2200);
+  toastTimer = setTimeout(() => toast.classList?.remove?.("show"), ms);
 }
 toastTimer?.unref?.();
+
+// ---------- Voice input (microphone) and read-aloud ----------
+const micBtn = $("micBtn");
+let micBase = "";
+const voice = createVoiceController({
+  windowObj: typeof window === "undefined" ? undefined : window,
+  onTranscript: (text, { final }) => {
+    inputEl.value = (micBase ? micBase + " " : "") + text;
+    inputEl.dispatchEvent?.(new Event("input", { bubbles: true }));
+    if (final) micBase = inputEl.value.trim();
+  },
+  onStateChange: ({ listening }) => {
+    micBtn?.classList?.toggle?.("recording", listening);
+    micBtn?.setAttribute?.("aria-pressed", listening ? "true" : "false");
+  },
+  onError: message => showToast(message, 4500),
+});
+micBtn?.addEventListener?.("click", () => {
+  micBase = inputEl.value.trim();
+  if (voice.toggleListening()) { if (voice.isListening()) showToast("กำลังฟัง กรุณาพูดได้เลย"); }
+});
 function refreshWelcomeMeta() {
   const el = $("welcomeModel");
   if (el && modelEl) el.textContent = "โมเดล " + modelEl.value;

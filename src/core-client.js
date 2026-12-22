@@ -75,6 +75,16 @@ export function createCoreClient({
       if (!res.ok) throw new Error(data.error || "ดูสถานะบัญชีไม่สำเร็จ");
       return data;
     },
+    async webSearch(query, limit) {
+      const { res, data } = await request("/api/web/search", { method: "POST", body: { query, limit } });
+      if (!res.ok) throw new Error(data.error || "ค้นหาข้อมูลบนเว็บไม่สำเร็จ");
+      return data;
+    },
+    async webFetch(url, maxChars) {
+      const { res, data } = await request("/api/web/fetch", { method: "POST", body: { url, maxChars } });
+      if (!res.ok) throw new Error(data.error || "เปิดอ่านหน้าเว็บไม่สำเร็จ");
+      return data;
+    },
     async issueKey() {
       const { res, data } = await request("/api/gateway/issue-key", { method: "POST", body: {} });
       if (!res.ok) throw new Error(data.error || "ออกคีย์ไม่สำเร็จ");

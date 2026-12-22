@@ -53,6 +53,27 @@
                 border-radius:14px;font:inherit;font-size:15px;max-height:140px}
   form textarea:focus{outline:2px solid var(--accent-soft)}
   @media (max-width:640px){ .msg{max-width:92%} header p{display:none} }
+
+  #settings{max-height:55dvh;overflow:auto;flex-shrink:0}
+  #settings .panel{width:100%;max-width:860px;margin:auto;display:grid;gap:10px}
+  .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  #settings input[type=checkbox]{min-width:0;flex:none;accent-color:var(--accent)}
+  #settings input,#settings textarea,form textarea{min-width:0;max-width:100%}
+  #settings input:not([type=checkbox]){flex:1 1 160px}
+  #settings textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;font:inherit}
+  details{background:white;border-radius:12px;padding:12px;overflow-wrap:anywhere}
+  summary{cursor:pointer;font-weight:600}
+  details .row,details p{margin:10px 0 0}
+  #servers span{flex:1;min-width:100px}
+  #servers button{padding:6px 10px}
+  #chat{min-height:0}
+  header select{max-width:42vw}
+  @media(max-width:640px){
+    header{flex-wrap:wrap;gap:6px;padding:8px 12px}
+    header select{order:2;width:100%;max-width:100%}
+    #settings{padding:8px;max-height:46dvh}
+    form{padding:10px}
+  }
 </style>
 </head>
 <body>
@@ -67,25 +88,44 @@
   <button class="ghost" id="toggleSettings" type="button">ตั้งค่า</button>
 </header>
 
-<section id="settings">
+<section id="settings"><div class="panel"><div class="row">
   <label for="apiKey">SYDEAR Gateway API key</label>
   <input id="apiKey" type="password" placeholder="วางคีย์ของคุณที่นี่ เก็บในเบราว์เซอร์เครื่องนี้เท่านั้น"
          autocomplete="off">
   <button id="saveKey" type="button">บันทึกคีย์</button>
   <span id="keyState"></span>
-</section>
+</div>
+  <details open><summary>สกิลในเครื่อง</summary><div id="skills"></div></details>
+  <details><summary>ความจำส่วนตัว</summary>
+    <p>เก็บในเบราว์เซอร์ ส่งให้โมเดลทุกครั้ง ลบข้อความแล้วบันทึกเพื่อล้าง ห้ามใส่รหัสลับ</p>
+    <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น เรียกฉันว่าไซเดียร์ ตอบเป็นภาษาไทย"></textarea>
+    <button id="saveMemory">บันทึกความจำ</button> <span id="saved" role="status"></span>
+  </details>
+  <details><summary>เครื่องมือภายนอก · MCP</summary>
+    <p>เชื่อมต่อเฉพาะเซิร์ฟเวอร์ที่ไว้ใจได้และเปิด CORS เครื่องมือและผลลัพธ์จะส่งให้โมเดล การเชื่อมต่อมีผลจนกว่าจะโหลดหน้าใหม่</p>
+    <div id="servers"></div>
+    <div class="row">
+      <input id="serverName" type="text" aria-label="ชื่อ MCP" placeholder="ชื่อ เช่น weather">
+      <input id="serverUrl" type="text" aria-label="URL" placeholder="https://example.org/mcp">
+      <input id="serverToken" type="password" autocomplete="off" aria-label="MCP token" placeholder="MCP token (ถ้ามี)">
+      <button id="connect">เชื่อมต่อ</button>
+    </div>
+    <p id="status" role="status"></p>
+  </details>
+  <button class="ghost" id="reset">เริ่มแชทใหม่</button>
+</div></section>
 
 <main id="chat">
   <div class="empty" id="empty">
     <strong>สวัสดี ฉันคือ SYDEAR Agent</strong>
     ใส่คีย์ SYDEAR Gateway ในตั้งค่า เลือกโมเดล แล้วสั่งงานได้เลย
-    เร็วๆ นี้จะต่อสกิลและเครื่องมือ MCP เพิ่มได้
+    ลองถาม “ตอนนี้ที่กรุงเทพฯ กี่โมง ใช้นาฬิกาให้หน่อย”
   </div>
 </main>
 
 <form id="composer">
   <textarea id="input" rows="1" placeholder="พิมพ์ข้อความสั่งงาน… (Enter ส่ง, Shift+Enter ขึ้นบรรทัด)"></textarea>
-  <button id="send" type="submit">ส่ง</button>
+  <button id="stop" type="button" hidden>หยุด</button><button id="send" type="submit">ส่ง</button>
 </form>
 
 <script type="module" src="src/app.js"></script>

@@ -11,6 +11,7 @@ export class ToolRegistry {
    * @param {(args:object)=>Promise<string>} run executes the tool, returns text
    */
   register(name, schema, run) {
+    if (this.has(name) || !/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error("ชื่อเครื่องมือซ้ำหรือไม่ถูกต้อง");
     this.#tools.set(name, { schema: { type: "function", function: schema }, run });
   }
 
@@ -24,14 +25,14 @@ export class ToolRegistry {
   }
 
   /** Run one tool call; errors come back as text so the model can recover. */
-  async call(name, argsJson) {
+  async call(name, argsJson, signal) {
     const tool = this.#tools.get(name);
     if (!tool) return `เครื่องมือ ${name} ไม่มีอยู่`;
     let args = {};
     try { args = argsJson ? JSON.parse(argsJson) : {}; }
     catch { return `อาร์กิวเมนต์ของ ${name} ไม่ใช่ JSON ที่ถูกต้อง`; }
     try {
-      return String(await tool.run(args));
+      return String(await tool.run(args, signal));
     } catch (err) {
       return `เครื่องมือ ${name} ทำงานพลาด: ${err?.message ?? err}`;
     }

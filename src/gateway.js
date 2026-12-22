@@ -67,19 +67,28 @@ export async function streamChat({ apiKey, model, messages, tools, onDelta, sign
   let usage = null;
   const toolCalls = new Map(); // index -> {id, name, arguments}
 
-  for (;;) {
+  let complete = false;
+  stream: for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    if (done && !buffer) break;
+    buffer += done ? "\n" : decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed.startsWith("data:")) continue;
       const data = trimmed.slice(5).trim();
-      if (data === "[DONE]") continue;
-      let chunk;
-      try { chunk = JSON.parse(data); } catch { continue; }
+      if (data === "[DONE]") {
+        complete = true;
+        reader.cancel().catch(() => {});
+        break stream;
+      }
+      if (!data) continue;
+      const chunk = JSON.parse(data);
+      if (chunk.error) throw new Error("Gateway stream error");
+      const reason = chunk.choices?.[0]?.finish_reason;
+      if (reason && !["stop", "tool_calls"].includes(reason)) throw new Error("คำตอบไม่สมบูรณ์");
+      if (reason) complete = true;
       if (chunk.usage) usage = chunk.usage;
       const delta = chunk.choices?.[0]?.delta;
       if (!delta) continue;
@@ -97,5 +106,6 @@ export async function streamChat({ apiKey, model, messages, tools, onDelta, sign
     }
   }
 
+  if (!complete) throw new Error("สตรีมขาดก่อนจบ");
   return { content, toolCalls: [...toolCalls.values()], usage };
 }

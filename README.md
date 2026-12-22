@@ -10,25 +10,59 @@ default model provider: one account, one credit balance.
 
 ## สถานะ / Status
 
-เวอร์ชันแรก (v0.1 scaffold): แชทสตรีมมิงใช้งานได้จริงผ่าน SYDEAR Gateway
-โครงสกิลและ MCP วางไว้แล้ว รอต่อสายในรอบถัดไป
+v0.2 preview · เว็บและ Telegram ใช้แกนเดียวกัน ทดสอบด้วยบริการจำลอง
+เลือกโมเดลที่รองรับ tool calling เมื่อเปิดเครื่องมือ
 
-v0.1 scaffold: working streaming chat via the SYDEAR Gateway (OpenAI-compatible),
-with the skills + MCP architecture laid out for the next iterations.
+### เว็บ / Web
 
-## วิธีใช้ / Usage
+ใช้ Python 3 เสิร์ฟเฉพาะไฟล์เว็บบนเครื่องตัวเอง ห้ามเสิร์ฟโฟลเดอร์ที่มีไฟล์ความลับ
 
-1. เปิด `index.html` ในเบราว์เซอร์ (หรือเสิร์ฟโฟลเดอร์นี้ด้วย static server)
-2. ใส่ SYDEAR Gateway API key ของตัวเองในช่องตั้งค่า
-   (คีย์เก็บใน `localStorage` ของเบราว์เซอร์เครื่องนั้นเท่านั้น ไม่ส่งไปไหนนอกจากเกตเวย์)
-3. เลือกโมเดล แล้วเริ่มคุยได้เลย
+```sh
+web=$(mktemp -d)
+cp -R index.html manifest.webmanifest src skills "$web/"
+python3 -m http.server 8080 --bind 127.0.0.1 --directory "$web"
+```
 
-1. Open `index.html` (or serve this folder statically).
-2. Paste your own SYDEAR Gateway API key in Settings.
-   The key stays in your browser `localStorage` and is only sent to the gateway.
-3. Pick a model and chat.
+1. เปิด http://127.0.0.1:8080 ใส่ Gateway key ในตั้งค่า กดบันทึก
+2. เปิดนาฬิกาโลก ลองถาม “ใช้นาฬิกาดูเวลาที่โตเกียวให้หน่อย” หรือปิดสกิลทั้งสองเพื่อคุยอย่างเดียว
+3. ความจำเป็นข้อความที่เขียนเองและส่งให้โมเดลทุกงาน คีย์และความจำเก็บใน localStorage แบบไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น บันทึกช่องว่างเพื่อลบ
+4. เพิ่ม MCP ด้วยชื่อสั้นและ HTTPS URL ใช้ Bearer token แยกเมื่อจำเป็น การเชื่อมต่ออยู่ในหน่วยความจำของหน้าเว็บ ต้องเปิด CORS และ expose Mcp-Session-Id หากใช้ session
+5. ตรวจชื่อ ปลายทาง และข้อมูลก่อนอนุญาตทุกครั้ง ผลลัพธ์จะส่งให้โมเดล การหยุดไม่ย้อนงานที่เกิดขึ้นแล้ว เริ่มแชทใหม่เพื่อล้างประวัติเดิม
 
-repo เปิดสาธารณะแบบโอเพนซอร์ส แต่ยังไม่เปิดเว็บให้ใช้ทั่วไป / Public open-source repo; hosted version not launched yet.
+### Telegram บน VPS / Self-hosted bot
+
+ใช้บอทส่วนตัวแบบ long polling หนึ่ง process ต่อ token ไม่มี webhook
+ใส่ค่าต่อไปนี้ในไฟล์ ~/.sydear-agent.env นอก repo จำกัดสิทธิ์ด้วย chmod 600
+
+```dotenv
+TELEGRAM_BOT_TOKEN=replace_with_bot_token
+TELEGRAM_OWNER_ID=replace_with_numeric_user_id
+SYDEAR_API_KEY=replace_with_gateway_key
+SYDEAR_MODEL=glm-5.3-flash
+```
+
+รันด้วย Node.js 24 หรือ Docker เลือกวิธีเดียว
+
+```sh
+node --env-file="$HOME/.sydear-agent.env" channels/telegram.js
+```
+
+```sh
+docker build -t sydear-agent .
+docker run -d --name sydear-agent --restart unless-stopped --env-file "$HOME/.sydear-agent.env" sydear-agent
+```
+
+รองรับข้อความส่วนตัวจากเจ้าของเท่านั้น ลอง /start ถามเวลา และ /reset
+ประวัติอยู่ใน RAM แยกจากเว็บ มีเฉพาะนาฬิกา ไม่มี MCP หรือ shell บน Telegram
+เมื่อรีสตาร์ตอาจได้รับข้อความที่ยังไม่ได้ยืนยันซ้ำ คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway
+
+### Tests
+
+```sh
+node --test
+```
+
+Offline doubles cover the agent, gateway, MCP, web handlers and Telegram. Live services and Docker need separate smoke tests.
 
 ## โมเดล / Models
 
@@ -39,38 +73,10 @@ qwen-SEA-LION-v5-397b-a17b-plus
 
 ## แผน / Roadmap
 
-- [x] เว็บแชทสตรีมมิง โทนสว่างพาสเทล (v0.1)
-- [ ] วงจรเอเจนต์เรียกเครื่องมือ (tool calling loop) เต็มรูปแบบ
-- [ ] MCP client: เชื่อม MCP server ระยะไกล (Streamable HTTP) เพิ่มเครื่องมือให้เอเจนต์
-- [ ] ระบบสกิล: ติดตั้ง/เปิด-ปิดสกิลจากโฟลเดอร์ `skills/` และทะเบียนสกิล
-- [ ] ช่องทางแชท (channels): Telegram ก่อน แล้วค่อยขยายไปช่องทางอื่น
-- [ ] โหมดติดตั้งเอง (self-host): รันบอทบนเครื่อง/เซิร์ฟเวอร์ของตัวเอง
-- [ ] ล็อกอินบัญชี SYDEAR โดยตรง ไม่ต้องวางคีย์เอง หักเครดิตจากบัญชี
-- [ ] ห่อเป็นแอป: PWA ก่อน (ติดตั้งบนมือถือได้ทันที) แล้วค่อยพิจารณา
-      Capacitor (มือถือ) / Tauri (เดสก์ท็อป) จากโค้ดเว็บชุดเดียวกัน
+- [x] Streaming chat, bounded agent loop, bundled skill toggles, remote MCP tools
+- [x] Editable browser memory and private self-hosted Telegram adapter
+- [ ] Verify live tool support per model, metering and spending limits
+- [ ] Persistent sessions, permission policies and audited scheduled jobs
+- [ ] Skill registry, isolated local runner, PWA and native packaging
 
-- [x] Streaming web chat, light pastel UI (v0.1)
-- [ ] Full tool-calling agent loop
-- [ ] MCP client for remote MCP servers (Streamable HTTP)
-- [ ] Skills system: install/enable skills from `skills/` + a registry
-- [ ] Chat channels: Telegram first, more later
-- [ ] Self-host mode: run the bot on your own machine/server
-- [ ] SYDEAR account sign-in (no manual key), credits deducted from account
-- [ ] Wrap as app: PWA first, then Capacitor (mobile) / Tauri (desktop)
-      from the same web codebase
-
-## โครงสร้าง / Layout
-
-```
-index.html          หน้าเว็บหลัก
-src/app.js          UI + วงจรแชทสตรีมมิง
-src/gateway.js      ตัวเรียก SYDEAR Gateway (OpenAI-compatible, SSE)
-src/tools.js        ทะเบียนเครื่องมือของเอเจนต์
-src/mcp.js          MCP client (JSON-RPC over Streamable HTTP)
-src/skills.js       ตัวโหลดสกิล
-skills/             สกิลตัวอย่าง
-ARCHITECTURE.md     การออกแบบสกิล + MCP + แผนห่อแอป
-manifest.webmanifest  PWA manifest (ขั้นแรกของการห่อแอป)
-```
-
-ดูรายละเอียดการออกแบบที่ [ARCHITECTURE.md](ARCHITECTURE.md)
+See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries and limitations.

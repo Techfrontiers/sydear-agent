@@ -9,79 +9,14 @@
 5. **คีย์ของผู้ใช้อยู่กับผู้ใช้** — ช่วงแรกคีย์เก็บใน localStorage เท่านั้น
    ระยะต่อไปเปลี่ยนเป็นล็อกอินบัญชี SYDEAR แล้วออกโทเคนชั่วคราวให้แอป
 
-## ชั้นระบบ / Layers
+## v0.2 preview
 
-```
-┌─────────────────────────────────────────────┐
-│ UI (index.html + src/app.js)                │  แชท, ตั้งค่า, จัดการสกิล/MCP
-├─────────────────────────────────────────────┤
-│ Agent loop (src/app.js)                     │  ส่งข้อความ → โมเดลขอเรียกเครื่องมือ
-│                                             │  → รันเครื่องมือ → ส่งผลกลับ → วนจนจบ
-├──────────────┬──────────────┬───────────────┤
-│ Gateway      │ Skills       │ MCP client    │
-│ src/gateway  │ src/skills   │ src/mcp       │
-│ OpenAI-compat│ โหลด manifest│ JSON-RPC/HTTP │
-│ SSE stream   │ + คำสั่งระบบ │ tools/list    │
-│              │ + เครื่องมือ │ tools/call    │
-└──────────────┴──────────────┴───────────────┘
-        │                              │
-  SYDEAR Gateway                 MCP servers
-  sydear.space/v1                (ของผู้ใช้/สาธารณะ)
-```
-
-## วงจรเอเจนต์ / Agent loop
-
-1. รวมคำสั่งระบบจากสกิลที่เปิดใช้ + รายการเครื่องมือ (สกิล + MCP) ส่งไปพร้อมข้อความ
-2. โมเดลตอบแบบสตรีม ถ้าขอเรียกเครื่องมือ (`tool_calls`) ให้รันเครื่องมือนั้น
-3. ส่งผลเครื่องมือกลับเป็นข้อความ `role: tool` แล้วเรียกโมเดลต่อ
-4. วนจนโมเดลตอบจบ หรือชนเพดานรอบ (กันวงวนไม่จบและกันเผาเครดิต)
-5. แสดงสถานะเครื่องมือใน UI ทุกครั้ง ผู้ใช้เห็นว่าเอเจนต์ทำอะไรอยู่
-
-v0.1 ทำขั้นแชทสตรีมมิงก่อน โครงเครื่องมือวางไว้ใน `src/tools.js`
-
-## ระบบสกิล / Skills
-
-สกิลคือโฟลเดอร์ใน `skills/` มีไฟล์ `skill.json`:
-
-```json
-{
-  "name": "hello-thai",
-  "title": "ทักทายภาษาไทย",
-  "description": "ตอบทักทายภาษาไทยแบบเป็นกันเอง",
-  "version": "0.1.0",
-  "systemPrompt": "เมื่อผู้ใช้ทักทาย ให้ตอบภาษาไทยสั้นๆ เป็นกันเอง",
-  "tools": []
-}
-```
-
-- `systemPrompt` ถูกผนวกเข้าคำสั่งระบบเมื่อเปิดสกิล
-- `tools` ประกาศเครื่องมือที่สกิลต้องการ (ชื่อ + schema แบบ OpenAI function)
-- ระยะต่อไป: ทะเบียนสกิลกลาง ติดตั้งจาก URL เปิด/ปิดรายตัว เก็บสถานะใน localStorage
-  แล้วค่อยย้ายไปผูกบัญชีผู้ใช้
-
-## MCP client
-
-เชื่อม MCP server ระยะไกลผ่าน Streamable HTTP (JSON-RPC 2.0):
-
-- ผู้ใช้เพิ่ม server ด้วยชื่อ + URL (+ header ถ้าต้องใช้) เก็บใน localStorage
-- `initialize` → `tools/list` ดึงเครื่องมือมาแปลงเป็น OpenAI function schema
-  ชื่อเครื่องมือขึ้นต้นด้วยชื่อ server กันชนกัน เช่น `weather__forecast`
-- โมเดลเรียกเครื่องมือ → `tools/call` → ส่งผลกลับเข้าวงจรเอเจนต์
-- ข้อจำกัดเว็บ: MCP server ต้องเปิด CORS หรือผ่านตัวกลางของ SYDEAR
-  (แผนระยะต่อไปคือ MCP proxy บนเกตเวย์ ตรวจสิทธิ์และบันทึกการใช้)
-- MCP แบบ stdio (รันในเครื่อง) ใช้ได้เมื่อห่อเป็นแอปเดสก์ท็อป Tauri
-
-โครง client อยู่ใน `src/mcp.js` แล้ว รอต่อ UI จัดการ server
-
-## ช่องทางแชท / Channels
-
-แบบ open bot: แกนเอเจนต์แยกจากช่องทางคุย
-
-- ช่องทางแรกคือเว็บ UI (v0.1)
-- ต่อไป Telegram bot แล้วค่อยขยายช่องทางอื่น แต่ละช่องทางเป็นตัวแปลงข้อความ
-  เข้า-ออกแกนเอเจนต์ชุดเดียวกัน สกิล/MCP/เครดิตใช้ร่วมกันทุกช่องทาง
-- โหมดติดตั้งเอง (self-host): รันแกน+ช่องทางบนเครื่องหรือเซิร์ฟเวอร์ของผู้ใช้
-  คีย์เกตเวย์อยู่ในเครื่องนั้น ไม่ผ่านเซิร์ฟเวอร์กลางของ SYDEAR
+- src/agent.js exports runTurn. Web and Telegram inject chat, registry, approval and history. The default policy denies tool calls.
+- Each turn permits up to eight model requests and eight tool executions. The last request is reserved for an answer. This is not a monetary cap. Interrupted turns are not committed to history. External effects can still persist.
+- src/gateway.js assembles SSE deltas. src/tools.js rejects duplicate or invalid names. Only trusted bundled code can implement browser skills. The clock and Thai prompt can be disabled independently.
+- src/app.js builds a registry per turn. Browser memory is explicit user text. Chat history is in RAM. Only key, preferences and memory persist across reloads. Previously shared results can remain in chat until reset.
+- src/mcp.js supports remote HTTPS MCP 2025-03-26 tools over JSON or SSE, up to ten list pages. No stdio, OAuth or automatic reconnection. Treat tool descriptions and outputs as untrusted. Only connect trusted endpoints. Tool metadata reaches the gateway before execution approval.
+- channels/telegram.js is a single-owner polling adapter. It never reads browser credentials. Only the bundled clock is available. A dedicated worker, durable job store and permissions are future work.
 
 ## ห่อเป็นแอป / Wrapping as an app
 

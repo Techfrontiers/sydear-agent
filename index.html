@@ -172,6 +172,10 @@
     border:1px dashed var(--border);border-radius:12px;padding:10px 12px;color:#374151}
   #memoryList .row,#sessions .row,#servers .row{padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
   #memoryList .row span,#servers .row span{flex:1;min-width:100px;overflow-wrap:anywhere}
+  #memoryList .mem-source{flex:none;min-width:0;font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;
+    background:var(--surface-soft);color:var(--text-muted, #6b7280);border:1px solid var(--border);white-space:nowrap}
+  #memoryList .mem-source.auto{background:var(--lavender, #ede9fe);color:var(--accent-2);border-color:transparent}
+  #autoLearnDesc{margin-top:6px}
   #memoryList button,#sessions button,#servers button{padding:6px 10px;font-size:12.5px}
   #sessions button{background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:none}
   #skills .row{padding:6px 0}
@@ -501,6 +505,9 @@
 
   <details class="card" id="memoryDetails"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a4 4 0 0 0-4 4 3.5 3.5 0 0 0-1 6.8V17a3 3 0 0 0 5 2.2A3 3 0 0 0 17 17v-2.2A3.5 3.5 0 0 0 16 8a4 4 0 0 0-4-4z"/><path d="M12 4v15"/></svg></span><span class="ttl">ความจำส่วนตัว<small>ข้อมูลที่ผู้ช่วย AI จดจำเกี่ยวกับท่าน</small></span></summary>
   <div class="card-body">
+    <label class="switch"><input type="checkbox" id="autoLearnMemory">
+      เปิดการเรียนรู้อัตโนมัติ (Auto-learning)</label>
+    <p id="autoLearnDesc">ผู้ช่วย AI จะจดจำข้อมูลสำคัญ เช่น ชื่อ ความชอบ สไตล์งาน หรือคำสั่งประจำจากบทสนทนาให้อัตโนมัติ โดยไม่บันทึกข้อมูลลับหรือรหัสผ่าน</p>
     <p>ความจำถูกจัดเก็บไว้ในเบราว์เซอร์ และระบบจะส่งเฉพาะความจำที่เกี่ยวข้องที่เปิดใช้งานอยู่ให้โมเดล กรุณาอย่าบันทึกรหัสผ่านหรือข้อมูลลับ
     การลบความจำจะไม่ลบประวัติการสนทนา และการลบห้องสนทนาจะไม่ลบความจำระยะยาว</p>
     <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น กรุณาเรียกฉันว่าไซเดียร์ และตอบเป็นภาษาไทย"></textarea>

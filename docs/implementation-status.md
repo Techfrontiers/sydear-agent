@@ -47,3 +47,14 @@
   key `owner\0id` + index `owner`
 - Migration: รุ่น 0/1 → 2 เติม `updatedAt` โดยไม่ทำข้อมูลเดิมหาย รันซ้ำได้
   ข้อมูลรุ่นใหม่กว่าโปรแกรมจะปฏิเสธแทนการเขียนทับ
+
+## Stage 2.2 — Persistent Sessions (branch `stage-2/persistent-sessions`)
+
+- `src/sessions.js` SessionManager บน storage layer: สร้าง/เปิด/เปลี่ยนชื่อ/ลบห้อง,
+  ค้นหาจากชื่อและเนื้อหา, กู้ประวัติหลัง restart, แยก owner + channel
+- บันทึกเฉพาะเทิร์นที่จบสมบูรณ์ (ยกเลิกกลางทางไม่สร้างประวัติเสีย)
+  `appendTurn` กันซ้ำด้วย turnId (Telegram replay / retry ไม่บันทึกซ้ำ)
+- เว็บ: สวิตช์ "บันทึกประวัติถาวร" ปิดเป็นค่าเริ่มต้น (opt-in) เปิดแล้วใช้ IndexedDB
+  รายการห้อง เปิดห้องเดิม เปลี่ยนชื่อ ลบ ค้นหาได้ในตั้งค่า
+- Telegram: opt-in ด้วย `SYDEAR_PERSIST_HISTORY=1` + `SYDEAR_DB_PATH` (SQLite)
+  คงประวัติและ offset ข้าม restart, `/reset` ลบห้องเดิมจริง

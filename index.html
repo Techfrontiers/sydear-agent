@@ -95,6 +95,16 @@
   <button id="saveKey" type="button">บันทึกคีย์</button>
   <span id="keyState"></span>
 </div>
+  <details open><summary>ห้องสนทนา</summary>
+    <label class="row"><input type="checkbox" id="persistHistory">
+      บันทึกประวัติถาวรในเบราว์เซอร์นี้ (ปิดอยู่ = ประวัติหายเมื่อปิดหน้า)</label>
+    <div class="row">
+      <input id="sessionSearch" type="text" placeholder="ค้นหาห้องสนทนา" aria-label="ค้นหาห้องสนทนา">
+      <button id="newSession" type="button">ห้องใหม่</button>
+    </div>
+    <div id="sessions"></div>
+    <p id="sessionState" role="status"></p>
+  </details>
   <details open><summary>สกิลในเครื่อง</summary><div id="skills"></div></details>
   <details><summary>ความจำส่วนตัว</summary>
     <p>เก็บในเบราว์เซอร์ ส่งให้โมเดลทุกครั้ง ลบข้อความแล้วบันทึกเพื่อล้าง ห้ามใส่รหัสลับ</p>

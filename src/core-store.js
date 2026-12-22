@@ -1,13 +1,16 @@
-// Encrypted per-user settings store for SYDEAR Agent Core Server.
+// Encrypted per-user settings, synced chat sessions, and memories store for SYDEAR Agent Core Server.
 // Secrets are AES-256-GCM at rest. Public APIs never return plaintext keys.
 
 import { DatabaseSync } from "node:sqlite";
 import {
-  createCipheriv, createDecipheriv, createHash, randomBytes,
+  createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID,
 } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { MODELS } from "./provider.js";
+import {
+  AUTO_MEMORY_MAX_CHARS, AUTO_MEMORY_MAX_ITEMS, looksLikeSecret, normalizeFact,
+} from "./memory.js";
 import {
   DEFAULT_LLM_TIMEOUT_MS, DEFAULT_TOOL_TIMEOUT_MS, DEFAULT_TURN_TIMEOUT_MS, boundTimeout,
 } from "./timeouts.js";
@@ -25,6 +28,12 @@ export const DEFAULT_CORE_SETTINGS = {
   toolTimeoutMs: DEFAULT_TOOL_TIMEOUT_MS,
   turnTimeoutMs: DEFAULT_TURN_TIMEOUT_MS,
 };
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
 
 export function maskSecret(value) {
   const text = String(value || "");
@@ -112,6 +121,64 @@ function asUserId(userId) {
   return id;
 }
 
+function asRecordId(id, label = "id") {
+  const clean = String(id || "").trim();
+  if (!clean || clean.length > 128) throw httpError(400, `รหัส ${label} ไม่ถูกต้อง`);
+  return clean;
+}
+
+function countTurns(messages) {
+  if (!Array.isArray(messages) || !messages.length) return 0;
+  const userTurns = messages.filter(m => m && m.role === "user").length;
+  return userTurns > 0 ? userTurns : 1;
+}
+
+function parseMessagesJson(raw) {
+  try {
+    const parsed = JSON.parse(String(raw || "[]"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function rowToSession(row) {
+  if (!row) return null;
+  const messages = parseMessagesJson(row.messages_json);
+  return {
+    id: row.id,
+    title: row.title,
+    messages,
+    turnCount: countTurns(messages),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToMemory(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    text: row.text,
+    source: row.source === "auto" ? "auto" : "manual",
+    category: row.category || "",
+    scope: row.scope || "personal",
+    enabled: Boolean(row.enabled),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function normalizeMemoryText(rawText, category = "") {
+  const clean = String(rawText ?? "").replace(/\s+/g, " ").trim();
+  if (!clean) throw httpError(400, "ข้อความความจำว่างเปล่า");
+  if (clean.length > AUTO_MEMORY_MAX_CHARS)
+    throw httpError(400, `ข้อความยาวเกิน ${AUTO_MEMORY_MAX_CHARS} ตัวอักษร`);
+  if (looksLikeSecret(clean) || looksLikeSecret(category))
+    throw httpError(400, "ข้อมูลอาจเป็นรหัสผ่านหรือข้อมูลลับ ระบบไม่บันทึก");
+  return clean;
+}
+
 function normalizeSettings(input = {}, previous = DEFAULT_CORE_SETTINGS) {
   const model = MODELS.includes(input.model) ? input.model : previous.model;
   const computeProvider = input.computeProvider === "instabox" ? "instabox" : "none";
@@ -164,7 +231,37 @@ export function createCoreStore({
       instabox_api_key_enc TEXT,
       telegram_bot_token_enc TEXT,
       updated_at INTEGER NOT NULL
-    );`);
+    );
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      messages_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_sessions_updated
+      ON user_sessions(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS user_sync_state (
+      user_id TEXT PRIMARY KEY,
+      active_session_id TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_memories (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      category TEXT NOT NULL DEFAULT '',
+      scope TEXT NOT NULL DEFAULT 'personal',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_memories_created
+      ON user_memories(user_id, created_at ASC);`);
 
   const selectStmt = db.prepare("SELECT * FROM user_settings WHERE user_id = ?");
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
@@ -188,6 +285,61 @@ export function createCoreStore({
       updated_at=excluded.updated_at`);
   const listTelegramStmt = db.prepare(
     "SELECT user_id FROM user_settings WHERE telegram_enabled = 1",
+  );
+
+  // Session statements (strictly scoped by user_id)
+  const listSessionsStmt = db.prepare(
+    "SELECT * FROM user_sessions WHERE user_id = ? ORDER BY updated_at DESC, id ASC",
+  );
+  const getSessionStmt = db.prepare(
+    "SELECT * FROM user_sessions WHERE user_id = ? AND id = ?",
+  );
+  const upsertSessionStmt = db.prepare(`INSERT INTO user_sessions (
+      user_id, id, title, messages_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, id) DO UPDATE SET
+      title=excluded.title,
+      messages_json=excluded.messages_json,
+      created_at=excluded.created_at,
+      updated_at=excluded.updated_at`);
+  const deleteSessionStmt = db.prepare(
+    "DELETE FROM user_sessions WHERE user_id = ? AND id = ?",
+  );
+  const clearSessionsStmt = db.prepare(
+    "DELETE FROM user_sessions WHERE user_id = ?",
+  );
+  const getSyncStateStmt = db.prepare(
+    "SELECT active_session_id FROM user_sync_state WHERE user_id = ?",
+  );
+  const upsertSyncStateStmt = db.prepare(`INSERT INTO user_sync_state (
+      user_id, active_session_id, updated_at
+    ) VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      active_session_id=excluded.active_session_id,
+      updated_at=excluded.updated_at`);
+
+  // Memory statements (strictly scoped by user_id)
+  const listMemoriesStmt = db.prepare(
+    "SELECT * FROM user_memories WHERE user_id = ? ORDER BY created_at ASC, id ASC",
+  );
+  const getMemoryStmt = db.prepare(
+    "SELECT * FROM user_memories WHERE user_id = ? AND id = ?",
+  );
+  const upsertMemoryStmt = db.prepare(`INSERT INTO user_memories (
+      user_id, id, text, source, category, scope, enabled, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, id) DO UPDATE SET
+      text=excluded.text,
+      source=excluded.source,
+      category=excluded.category,
+      scope=excluded.scope,
+      enabled=excluded.enabled,
+      updated_at=excluded.updated_at`);
+  const deleteMemoryStmt = db.prepare(
+    "DELETE FROM user_memories WHERE user_id = ? AND id = ?",
+  );
+  const clearMemoriesStmt = db.prepare(
+    "DELETE FROM user_memories WHERE user_id = ?",
   );
 
   function readRow(userId) {
@@ -261,6 +413,12 @@ export function createCoreStore({
     };
   }
 
+  function readSyncState(uid) {
+    const row = getSyncStateStmt.get(uid);
+    if (!row) return { activeSessionId: null, hasSyncState: false };
+    return { activeSessionId: row.active_session_id || null, hasSyncState: true };
+  }
+
   return {
     persistent,
     dbPath,
@@ -294,6 +452,164 @@ export function createCoreStore({
     listTelegramEnabledUserIds() {
       return listTelegramStmt.all().map(row => row.user_id);
     },
+
+    // ---------- Synced chat sessions ----------
+    listSessions(userId) {
+      const uid = asUserId(userId);
+      const rows = listSessionsStmt.all(uid).map(rowToSession);
+      const { activeSessionId, hasSyncState } = readSyncState(uid);
+      const validActive = activeSessionId && rows.some(s => s.id === activeSessionId)
+        ? activeSessionId : null;
+      return { sessions: rows, activeSessionId: validActive, hasSyncState };
+    },
+    getSession(userId, sessionId) {
+      const uid = asUserId(userId);
+      const sid = asRecordId(sessionId, "session");
+      return rowToSession(getSessionStmt.get(uid, sid));
+    },
+    upsertSession(userId, sessionId, input = {}) {
+      const uid = asUserId(userId);
+      const sid = asRecordId(sessionId, "session");
+      const existing = getSessionStmt.get(uid, sid);
+      const now = Date.now();
+      const title = String(input.title ?? existing?.title ?? "แชทใหม่").trim().slice(0, 120) || "แชทใหม่";
+      const messages = input.messages === undefined
+        ? (existing ? parseMessagesJson(existing.messages_json) : [])
+        : input.messages;
+      if (!Array.isArray(messages)) throw httpError(400, "รูปแบบข้อความไม่ถูกต้อง");
+      const createdAt = Number.isFinite(Number(input.createdAt)) && Number(input.createdAt) > 0
+        ? Math.floor(Number(input.createdAt))
+        : (existing?.created_at || now);
+      const updatedAt = Number.isFinite(Number(input.updatedAt)) && Number(input.updatedAt) > 0
+        ? Math.floor(Number(input.updatedAt))
+        : now;
+      upsertSessionStmt.run(uid, sid, title, JSON.stringify(messages), createdAt, updatedAt);
+      if (input.setActive === true) {
+        upsertSyncStateStmt.run(uid, sid, now);
+      }
+      const { activeSessionId } = readSyncState(uid);
+      return {
+        session: rowToSession(getSessionStmt.get(uid, sid)),
+        activeSessionId,
+      };
+    },
+    deleteSession(userId, sessionId) {
+      const uid = asUserId(userId);
+      const sid = asRecordId(sessionId, "session");
+      const info = deleteSessionStmt.run(uid, sid);
+      const state = readSyncState(uid);
+      if (state.activeSessionId === sid) {
+        upsertSyncStateStmt.run(uid, null, Date.now());
+      }
+      return {
+        deleted: info.changes > 0,
+        activeSessionId: readSyncState(uid).activeSessionId,
+      };
+    },
+    clearSessions(userId) {
+      const uid = asUserId(userId);
+      const info = clearSessionsStmt.run(uid);
+      upsertSyncStateStmt.run(uid, null, Date.now());
+      return { deleted: info.changes };
+    },
+    setActiveSessionId(userId, sessionId) {
+      const uid = asUserId(userId);
+      const now = Date.now();
+      if (sessionId == null || sessionId === "") {
+        upsertSyncStateStmt.run(uid, null, now);
+        return { activeSessionId: null };
+      }
+      const sid = asRecordId(sessionId, "session");
+      const existing = getSessionStmt.get(uid, sid);
+      if (!existing) throw httpError(404, "ไม่พบห้องสนทนา");
+      upsertSyncStateStmt.run(uid, sid, now);
+      return { activeSessionId: sid };
+    },
+
+    // ---------- Synced memories ----------
+    listMemories(userId) {
+      const uid = asUserId(userId);
+      return listMemoriesStmt.all(uid).map(rowToMemory);
+    },
+    createMemory(userId, input = {}) {
+      const uid = asUserId(userId);
+      const category = typeof input.category === "string" ? input.category.trim().slice(0, 40) : "";
+      const clean = normalizeMemoryText(input.text, category);
+      const source = input.source === "auto" ? "auto" : "manual";
+      const scope = typeof input.scope === "string" && input.scope.trim()
+        ? input.scope.trim().slice(0, 40) : "personal";
+      const enabled = input.enabled == null ? true : Boolean(input.enabled);
+      const requestedId = input.id != null && String(input.id).trim()
+        ? asRecordId(input.id, "memory") : null;
+
+      const existingRows = listMemoriesStmt.all(uid);
+      const existingById = requestedId ? existingRows.find(r => r.id === requestedId) : null;
+      const key = normalizeFact(clean);
+      const dup = existingRows.find(r => r.id !== requestedId && normalizeFact(r.text) === key);
+      if (dup) {
+        return { memory: rowToMemory(dup), duplicate: true, created: false };
+      }
+      if (!existingById && existingRows.length >= AUTO_MEMORY_MAX_ITEMS) {
+        throw httpError(400, `ความจำครบ ${AUTO_MEMORY_MAX_ITEMS} รายการแล้ว กรุณาลบรายการเก่าในหน้าตั้งค่า`);
+      }
+
+      const id = requestedId || randomUUID();
+      const now = Date.now();
+      const createdAt = existingById
+        ? existingById.created_at
+        : (Number.isFinite(Number(input.createdAt)) && Number(input.createdAt) > 0
+          ? Math.floor(Number(input.createdAt)) : now);
+      const updatedAt = Number.isFinite(Number(input.updatedAt)) && Number(input.updatedAt) > 0
+        ? Math.floor(Number(input.updatedAt)) : now;
+
+      upsertMemoryStmt.run(uid, id, clean, source, category, scope, enabled ? 1 : 0, createdAt, updatedAt);
+      return {
+        memory: rowToMemory(getMemoryStmt.get(uid, id)),
+        duplicate: false,
+        created: !existingById,
+      };
+    },
+    updateMemory(userId, memoryId, input = {}) {
+      const uid = asUserId(userId);
+      const mid = asRecordId(memoryId, "memory");
+      const existing = getMemoryStmt.get(uid, mid);
+      if (!existing) throw httpError(404, "ไม่พบความจำ");
+
+      const category = input.category === undefined
+        ? (existing.category || "")
+        : String(input.category || "").trim().slice(0, 40);
+      const nextText = input.text === undefined
+        ? existing.text
+        : normalizeMemoryText(input.text, category);
+      if (input.text !== undefined) {
+        const key = normalizeFact(nextText);
+        const dup = listMemoriesStmt.all(uid).find(r => r.id !== mid && normalizeFact(r.text) === key);
+        if (dup) throw httpError(409, "มีข้อมูลนี้อยู่ในความจำแล้ว");
+      }
+      const source = input.source === undefined
+        ? (existing.source === "auto" ? "auto" : "manual")
+        : (input.source === "auto" ? "auto" : "manual");
+      const scope = input.scope === undefined
+        ? (existing.scope || "personal")
+        : (String(input.scope || "").trim().slice(0, 40) || "personal");
+      const enabled = input.enabled === undefined ? Boolean(existing.enabled) : Boolean(input.enabled);
+      const now = Date.now();
+
+      upsertMemoryStmt.run(uid, mid, nextText, source, category, scope, enabled ? 1 : 0, existing.created_at, now);
+      return { memory: rowToMemory(getMemoryStmt.get(uid, mid)) };
+    },
+    deleteMemory(userId, memoryId) {
+      const uid = asUserId(userId);
+      const mid = asRecordId(memoryId, "memory");
+      const info = deleteMemoryStmt.run(uid, mid);
+      return { deleted: info.changes > 0 };
+    },
+    clearMemories(userId) {
+      const uid = asUserId(userId);
+      const info = clearMemoriesStmt.run(uid);
+      return { deleted: info.changes };
+    },
+
     close() {
       try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* already closed */ }
       db.close();

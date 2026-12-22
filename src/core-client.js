@@ -62,6 +62,72 @@ export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
       }
       return data;
     },
+    async listSessions() {
+      const { res, data } = await request("/api/sessions");
+      if (!res.ok) throw new Error(data.error || "โหลดประวัติการสนทนาไม่สำเร็จ");
+      return data;
+    },
+    async saveSession(id, payload) {
+      const { res, data } = await request("/api/sessions/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: payload,
+      });
+      if (!res.ok) throw new Error(data.error || "บันทึกห้องสนทนาไม่สำเร็จ");
+      return data;
+    },
+    async deleteSession(id) {
+      const { res, data } = await request("/api/sessions/" + encodeURIComponent(id), {
+        method: "DELETE",
+      });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบห้องสนทนาไม่สำเร็จ");
+      return data;
+    },
+    async clearSessions() {
+      const { res, data } = await request("/api/sessions", { method: "DELETE" });
+      if (!res.ok) throw new Error(data.error || "ล้างประวัติการสนทนาไม่สำเร็จ");
+      return data;
+    },
+    async setActiveSession(sessionId) {
+      const { res, data } = await request("/api/sessions/active", {
+        method: "PUT",
+        body: { activeSessionId: sessionId ?? null },
+      });
+      if (!res.ok) throw new Error(data.error || "บันทึกห้องสนทนาปัจจุบันไม่สำเร็จ");
+      return data;
+    },
+    async listMemories() {
+      const { res, data } = await request("/api/memories");
+      if (!res.ok) throw new Error(data.error || "โหลดความจำไม่สำเร็จ");
+      return data;
+    },
+    async createMemory(payload) {
+      const { res, data } = await request("/api/memories", {
+        method: "POST",
+        body: payload,
+      });
+      if (!res.ok) throw new Error(data.error || "บันทึกความจำไม่สำเร็จ");
+      return data;
+    },
+    async updateMemory(id, payload) {
+      const { res, data } = await request("/api/memories/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: payload,
+      });
+      if (!res.ok) throw new Error(data.error || "แก้ไขความจำไม่สำเร็จ");
+      return data;
+    },
+    async deleteMemory(id) {
+      const { res, data } = await request("/api/memories/" + encodeURIComponent(id), {
+        method: "DELETE",
+      });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบความจำไม่สำเร็จ");
+      return data;
+    },
+    async clearMemories() {
+      const { res, data } = await request("/api/memories", { method: "DELETE" });
+      if (!res.ok) throw new Error(data.error || "ล้างความจำไม่สำเร็จ");
+      return data;
+    },
   };
 }
 

@@ -296,6 +296,7 @@
   #stop{flex:none;height:42px;padding:0 14px;border-radius:999px;background:#18181B;color:#fff;font-size:13.5px;display:inline-flex;align-items:center;gap:6px}
   #stop svg{width:12px;height:12px}
   body:not(.core-mode) .core-only{display:none !important}
+  .sync-note{font-size:12.5px;color:#0F766E;background:#F0FDFA;border:1px solid #CCFBF1;border-radius:10px;padding:7px 10px;margin:4px 0}
   body.core-mode .static-only{display:none}
   body.core-unauth #composer, body.core-unauth #settings{opacity:.55;pointer-events:none}
 
@@ -491,6 +492,7 @@
   <div class="card-body">
     <label class="switch"><input type="checkbox" id="persistHistory">
       บันทึกประวัติการสนทนาไว้ในเบราว์เซอร์นี้ (หากปิดการบันทึก ประวัติจะถูกลบเมื่อปิดหน้า)</label>
+    <p id="sessionSyncNote" class="sync-note core-only" role="status">ประวัติการสนทนาจะถูกซิงค์กับเซิร์ฟเวอร์อัตโนมัติเมื่อเข้าสู่ระบบ สามารถเปิดดูและสนทนาต่อได้จากทุกอุปกรณ์</p>
     <div class="row">
       <input id="sessionSearch" type="text" placeholder="ค้นหาห้องสนทนา" aria-label="ค้นหาห้องสนทนา">
       <button id="newSession" type="button">ห้องใหม่</button>
@@ -508,6 +510,7 @@
     <label class="switch"><input type="checkbox" id="autoLearnMemory">
       เปิดการเรียนรู้อัตโนมัติ (Auto-learning)</label>
     <p id="autoLearnDesc">ผู้ช่วย AI จะจดจำข้อมูลสำคัญ เช่น ชื่อ ความชอบ สไตล์งาน หรือคำสั่งประจำจากบทสนทนาให้อัตโนมัติ โดยไม่บันทึกข้อมูลลับหรือรหัสผ่าน</p>
+    <p id="memorySyncNote" class="sync-note core-only" role="status">ความจำจะถูกซิงค์กับเซิร์ฟเวอร์อัตโนมัติเมื่อเข้าสู่ระบบ สามารถใช้งานข้อมูลชุดเดียวกันได้จากทุกอุปกรณ์</p>
     <p>ความจำถูกจัดเก็บไว้ในเบราว์เซอร์ และระบบจะส่งเฉพาะความจำที่เกี่ยวข้องที่เปิดใช้งานอยู่ให้โมเดล กรุณาอย่าบันทึกรหัสผ่านหรือข้อมูลลับ
     การลบความจำจะไม่ลบประวัติการสนทนา และการลบห้องสนทนาจะไม่ลบความจำระยะยาว</p>
     <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น กรุณาเรียกฉันว่าไซเดียร์ และตอบเป็นภาษาไทย"></textarea>

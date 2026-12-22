@@ -18,6 +18,7 @@ import { AUTO_LEARN_KEY, AUTO_MEMORY_PROMPT, autoLearnEnabled, createMemoryManag
 import { buildContext, createMemoryReviewState, resolveMemoryApproval } from "./context.js";
 import { migrateLegacyMemory, saveLegacyMemory } from "./legacy-migration.js";
 import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from "./core-client.js";
+import { syncMemoriesFromCore, syncSessionsFromCore } from "./core-sync.js";
 import { renderMarkdownInto, copyButton } from "./markdown.js";
 import {
   approveTool, confirmDialog, confirmWithContent, promptDialog, readAllowAlways, resetAllowAlways,
@@ -45,6 +46,7 @@ const pendingAttachments = []; // { id, kind, name, bytes, dataUrl?, text?, trun
 const coreClient = createCoreClient();
 const coreBoot = await coreClient.me();
 const coreMode = coreBoot.mode === "core";
+const coreSyncActive = () => coreMode && coreBoot.authenticated;
 let coreSettings = null;
 if (coreMode) document.body?.classList?.add("core-mode");
 if (coreMode && !coreBoot.authenticated) {
@@ -550,6 +552,33 @@ if (!store.persistent) {
 }
 const sessions = createSessionManager(store, { owner: "web-user", channel: "web" });
 const memories = createMemoryManager(store, { owner: "web-user" });
+async function pushSessionToCore(sessionId, { setActive = false } = {}) {
+  if (!coreSyncActive() || !sessionId) return;
+  const session = await sessions.get(sessionId);
+  if (!session) return;
+  const messages = await sessions.history(sessionId);
+  await coreClient.saveSession(sessionId, {
+    title: session.title,
+    messages,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    setActive,
+  });
+}
+async function pushMemoryToCore(record) {
+  if (!coreSyncActive() || !record) return record;
+  const res = await coreClient.createMemory({
+    id: record.id,
+    text: record.text,
+    source: record.source === "auto" ? "auto" : "manual",
+    category: record.category || "",
+    scope: record.scope || "personal",
+    enabled: record.enabled !== false,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  });
+  return res.memory;
+}
 let memoriesSeq = 0;
 async function renderMemories({ ownAction = false } = {}) {
   const seq = ++memoriesSeq;
@@ -568,18 +597,44 @@ async function renderMemories({ ownAction = false } = {}) {
     sourceBadge.textContent = isAuto ? "เรียนรู้อัตโนมัติ" : "ตั้งค่าเอง";
     const toggleBox = document.createElement("input");
     toggleBox.type = "checkbox"; toggleBox.checked = memory.enabled;
-    toggleBox.onchange = async () => { await memories.setEnabled(memory.id, toggleBox.checked); announceMemoryChange(); await renderMemoryPreview(); memoryReview.markReviewed(); };
+    toggleBox.onchange = async () => {
+      try {
+        if (coreSyncActive()) await coreClient.updateMemory(memory.id, { enabled: toggleBox.checked });
+        await memories.setEnabled(memory.id, toggleBox.checked);
+        announceMemoryChange();
+        await renderMemoryPreview();
+        memoryReview.markReviewed();
+      } catch (e) {
+        toggleBox.checked = !toggleBox.checked;
+        $("saved").textContent = e.message;
+      }
+    };
     const editBtn = document.createElement("button");
     editBtn.type = "button"; editBtn.textContent = "แก้ไข";
     editBtn.onclick = async () => {
       const text = await promptDialog({ title: "แก้ไขความจำ", value: memory.text });
-      if (text) { await memories.update(memory.id, text); announceMemoryChange(); await renderMemories({ ownAction: true }); }
+      if (!text) return;
+      try {
+        let nextText = text;
+        if (coreSyncActive()) {
+          const res = await coreClient.updateMemory(memory.id, { text });
+          nextText = res.memory.text;
+        }
+        await memories.update(memory.id, nextText);
+        announceMemoryChange();
+        await renderMemories({ ownAction: true });
+      } catch (e) { $("saved").textContent = e.message; }
     };
     const removeBtn = document.createElement("button");
     removeBtn.type = "button"; removeBtn.textContent = "ลบความจำ";
     removeBtn.onclick = async () => {
       if (!await confirmDialog({ title: "ลบความจำนี้?", text: "ลบเฉพาะความจำระยะยาว ประวัติแชทจะยังคงอยู่", icon: "warning", confirmText: "ลบ", danger: true })) return;
-      await memories.remove(memory.id); announceMemoryChange(); await renderMemories({ ownAction: true });
+      try {
+        if (coreSyncActive()) await coreClient.deleteMemory(memory.id);
+        await memories.remove(memory.id);
+        announceMemoryChange();
+        await renderMemories({ ownAction: true });
+      } catch (e) { $("saved").textContent = e.message; }
     };
     row.append(toggleBox, label, sourceBadge, editBtn, removeBtn);
     box.append(row);
@@ -640,7 +695,20 @@ $("addMemory").onclick = async () => {
   const text = $("newMemory").value.trim();
   if (!text) return;
   try {
-    await memories.add(text, { confirmed: true, source: "settings" });
+    if (coreSyncActive()) {
+      const res = await coreClient.createMemory({ text, source: "manual" });
+      await store.put("memories", "web-user", res.memory.id, {
+        text: res.memory.text,
+        scope: res.memory.scope || "personal",
+        source: res.memory.source,
+        category: res.memory.category || "",
+        enabled: res.memory.enabled !== false,
+        createdAt: res.memory.createdAt,
+        updatedAt: res.memory.updatedAt,
+      });
+    } else {
+      await memories.add(text, { confirmed: true, source: "settings" });
+    }
     announceMemoryChange();
     $("newMemory").value = "";
     await renderMemories({ ownAction: true });
@@ -656,6 +724,9 @@ $("migrateMemory").onclick = async () => {
     const result = await migrateLegacyMemory(
       { memories, storage: localStorage, key: memoryKey });
     if (result.status === "migrated") {
+      if (coreSyncActive()) {
+        for (const item of result.created) await pushMemoryToCore(item).catch(() => {});
+      }
       $("memory").value = "";
       $("saved").textContent = "ย้ายแล้ว " + result.created.length + " รายการ";
     } else if (result.status === "empty") {
@@ -719,12 +790,15 @@ const persistOn = () => localStorage.getItem(persistKey) !== "off";
 const activeKey = "sydear-agent.active-session";
 const NEW_CHAT = "__new__";
 let roomEpoch = 0; // bumped whenever the user switches/starts/deletes the open room
-function rememberActive(id) {
+function rememberActive(id, { sync = true } = {}) {
   activeSessionId = id;
   try {
     // "" sentinel = user explicitly started a fresh chat; reload stays fresh.
     localStorage.setItem(activeKey, id || NEW_CHAT);
   } catch { /* storage unavailable: keep in-memory only */ }
+  if (sync && coreSyncActive()) {
+    coreClient.setActiveSession(id || null).catch(() => {});
+  }
 }
 const isQuotaError = err =>
   err?.name === "QuotaExceededError" || /quota|พื้นที่เก็บข้อมูล/i.test(String(err?.message || err || ""));
@@ -753,14 +827,19 @@ async function renderSessions() {
     rename.type = "button"; rename.textContent = "เปลี่ยนชื่อ";
     rename.onclick = async () => {
       const title = await promptDialog({ title: "ชื่อห้องสนทนา", value: session.title });
-      if (title) { await sessions.rename(session.id, title); renderSessions(); }
+      if (title) {
+        await sessions.rename(session.id, title);
+        await pushSessionToCore(session.id).catch(() => {});
+        renderSessions();
+      }
     };
     const remove = document.createElement("button");
     remove.type = "button"; remove.textContent = "ลบห้อง";
     remove.onclick = async () => {
       if (!await confirmDialog({ title: "ลบห้องสนทนานี้และประวัติทั้งหมด?", text: "ลบเฉพาะประวัติแชท ความจำระยะยาวจะยังคงอยู่", icon: "warning", confirmText: "ลบ", danger: true })) return;
       await sessions.remove(session.id);
-      if (activeSessionId === session.id) { roomEpoch++; rememberActive(null); history.length = 0; clearChat(); }
+      if (coreSyncActive()) await coreClient.deleteSession(session.id).catch(() => {});
+      if (activeSessionId === session.id) { roomEpoch++; rememberActive(null, { sync: false }); history.length = 0; clearChat(); }
       renderSessions();
     };
     row.append(open, rename, remove);
@@ -790,19 +869,43 @@ function renderStoredHistory(messages) {
   finishTools(); // restored tool pills are completed, not spinning
   chatEl.scrollTop = chatEl.scrollHeight;
 }
-async function openSession(id) {
+async function openSession(id, { syncActive = true } = {}) {
   roomEpoch++;
-  rememberActive(id);
+  rememberActive(id, { sync: syncActive });
   history.length = 0;
   history.push(...await sessions.history(id));
   renderStoredHistory(history);
   $("settings").classList.remove("open");
   renderSessions();
 }
-// Reload / reopen: bring back the conversation the user left off in.
+// Reload / reopen: sync from Core server (when signed in) and bring back the active conversation.
 async function restoreActiveSession() {
+  if (coreSyncActive()) {
+    try {
+      await syncMemoriesFromCore({ client: coreClient, memories, store, owner: "web-user" });
+      await renderMemories();
+      if ($("memorySyncNote"))
+        $("memorySyncNote").textContent = "ซิงค์ความจำกับเซิร์ฟเวอร์แล้ว — ข้อมูลชุดเดียวกันพร้อมใช้งานทุกอุปกรณ์";
+    } catch { /* fallback to local cache */ }
+  }
   if (!persistOn()) return;
   try {
+    if (coreSyncActive()) {
+      try {
+        await syncSessionsFromCore({
+          client: coreClient,
+          sessions,
+          store,
+          owner: "web-user",
+          channel: "web",
+          storage: localStorage,
+          activeKey,
+          NEW_CHAT,
+        });
+        if ($("sessionSyncNote"))
+          $("sessionSyncNote").textContent = "ซิงค์ประวัติการสนทนากับเซิร์ฟเวอร์แล้ว — เปิดดูและสนทนาต่อได้จากทุกอุปกรณ์";
+      } catch { /* fallback to local cache */ }
+    }
     const saved = localStorage.getItem(activeKey);
     if (saved === NEW_CHAT) return;
     let id = saved;
@@ -853,7 +956,8 @@ function stripStoredImages(messages) {
 $("newSession").onclick = async () => {
   if (!persistOn()) { $("sessionState").textContent = "เปิดบันทึกประวัติถาวรก่อนสร้างห้อง"; return; }
   const session = await sessions.create();
-  await openSession(session.id);
+  await pushSessionToCore(session.id, { setActive: true }).catch(() => {});
+  await openSession(session.id, { syncActive: false });
 };
 $("sessionSearch").oninput = () => renderSessions();
 renderSessions();
@@ -919,11 +1023,15 @@ $("composer").onsubmit = async e => {
     const autoLearn = autoLearnOn();
     if (autoLearn) registerMemoryTools(registry, memories, {
       onSaved: async record => {
+        await pushMemoryToCore(record).catch(() => {});
         autoTrustedLines.add(String(record.text).trim());
         await onAutoMemoryChanged();
         showToast("บันทึกความจำใหม่อัตโนมัติแล้ว");
       },
       onForgotten: async rows => {
+        if (coreSyncActive()) {
+          for (const row of rows) await coreClient.deleteMemory(row.id).catch(() => {});
+        }
         for (const row of rows) autoTrustedLines.add(String(row.text).trim());
         await onAutoMemoryChanged();
       },
@@ -936,6 +1044,7 @@ $("composer").onsubmit = async e => {
       const hadUnseen = memoryReview.needsConfirmation(before, text);
       const saved = await memories.saveAuto(candidate);
       if (saved.status === "saved") {
+        await pushMemoryToCore(saved.record).catch(() => {});
         autoTrustedLines.add(String(saved.record.text).trim());
         await onAutoMemoryChanged();
         showToast("บันทึกความจำใหม่อัตโนมัติแล้ว");
@@ -946,7 +1055,8 @@ $("composer").onsubmit = async e => {
       const before = await buildContext({
         memories, query: text, legacyText: localStorage.getItem(memoryKey) || "" });
       const hadUnseen = memoryReview.needsConfirmation(before, text);
-      await memories.add(candidate, { confirmed: true, source: "chat" });
+      const created = await memories.add(candidate, { confirmed: true, source: "chat" });
+      await pushMemoryToCore(created).catch(() => {});
       announceMemoryChange();
       await renderMemories();
       // The user just confirmed this exact memory; only mark the
@@ -1060,7 +1170,7 @@ $("composer").onsubmit = async e => {
         let targetId = sameRoom ? activeSessionId : turnSessionId;
         if (!targetId || !(await sessions.get(targetId))) {
           targetId = (await sessions.create((text || contentText(userContent) || "ไฟล์แนบ").slice(0, 60))).id;
-          if (sameRoom) rememberActive(targetId);
+          if (sameRoom) rememberActive(targetId, { sync: false });
         }
         const turnMessages = completedTurn;
         // Persist screenshot previews on their tool messages (UI only; stripped
@@ -1073,6 +1183,9 @@ $("composer").onsubmit = async e => {
         }
         if (!await appendTurnWithQuotaRecovery(targetId, turnMessages))
           $("sessionState").textContent = "พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม จึงบันทึกข้อความล่าสุดไม่ได้ กรุณาลบห้องสนทนาเก่า";
+        if (coreSyncActive()) {
+          await pushSessionToCore(targetId, { setActive: sameRoom });
+        }
         renderSessions();
       } catch {
         $("sessionState").textContent = "บันทึกประวัติการสนทนาไม่สำเร็จ ประวัติอาจหายเมื่อโหลดหน้าใหม่";

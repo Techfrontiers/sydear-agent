@@ -268,6 +268,7 @@ export async function createCoreRuntime({
         creditBalance: user.creditBalance,
         authMode,
         loginUrl,
+        sync: { enabled: true },
       });
     }
 
@@ -425,6 +426,74 @@ export async function createCoreRuntime({
             kind: err?.kind || "network",
           });
         }
+      }
+
+      // ---------- Synced chat sessions ----------
+      if (path === "/api/sessions" && method === "GET") {
+        return sendJson(res, 200, store.listSessions(userId));
+      }
+      if (path === "/api/sessions" && method === "DELETE") {
+        const result = store.clearSessions(userId);
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+      if (path === "/api/sessions/active" && method === "PUT") {
+        const body = await readJson(req);
+        const sid = body.activeSessionId !== undefined ? body.activeSessionId : body.sessionId;
+        return sendJson(res, 200, store.setActiveSessionId(userId, sid ?? null));
+      }
+      const sessionMatch = path.match(/^\/api\/sessions\/([^/]+)$/);
+      if (sessionMatch) {
+        let sessionId;
+        try { sessionId = decodeURIComponent(sessionMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสห้องสนทนาไม่ถูกต้อง" }); }
+        if (method === "GET") {
+          const session = store.getSession(userId, sessionId);
+          if (!session) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { session });
+        }
+        if (method === "PUT") {
+          const body = await readJson(req, CHAT_BODY_LIMIT);
+          return sendJson(res, 200, store.upsertSession(userId, sessionId, body));
+        }
+        if (method === "DELETE") {
+          const result = store.deleteSession(userId, sessionId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
+      // ---------- Synced memories ----------
+      if (path === "/api/memories" && method === "GET") {
+        return sendJson(res, 200, { memories: store.listMemories(userId) });
+      }
+      if (path === "/api/memories" && method === "POST") {
+        const body = await readJson(req);
+        const result = store.createMemory(userId, body);
+        return sendJson(res, result.created ? 201 : 200, {
+          memory: result.memory,
+          duplicate: result.duplicate,
+        });
+      }
+      if (path === "/api/memories" && method === "DELETE") {
+        const result = store.clearMemories(userId);
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+      const memoryMatch = path.match(/^\/api\/memories\/([^/]+)$/);
+      if (memoryMatch) {
+        let memoryId;
+        try { memoryId = decodeURIComponent(memoryMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสความจำไม่ถูกต้อง" }); }
+        if (method === "PUT") {
+          const body = await readJson(req);
+          return sendJson(res, 200, store.updateMemory(userId, memoryId, body));
+        }
+        if (method === "DELETE") {
+          const result = store.deleteMemory(userId, memoryId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
       }
 
       return sendJson(res, 404, { error: "not_found" });

@@ -889,3 +889,147 @@ test("auto-learning memory: tool save without popup, live indicator, badge, next
     [...document.querySelectorAll('#memoryList button')].find(b => b.textContent === 'ลบความจำ').click();`);
   await waitFor(`!document.getElementById('memoryList').textContent.includes('ชอบกาแฟดำ')`, "manual deleted");
 });
+
+test("browser E2E: Core mode syncs chat history & memories across devices after clearing localStorage + IndexedDB", { skip: !chromeBin }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-core-sync-"));
+  const gwServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write("data: " + JSON.stringify({
+      choices: [{ delta: { content: "คำตอบซิงค์ข้ามเครื่องสำเร็จ" }, finish_reason: "stop" }],
+    }) + "\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  const gwPort = await new Promise(resolve => gwServer.listen(0, "127.0.0.1", () => resolve(gwServer.address().port)));
+
+  const runtime = await createCoreRuntime({
+    env: {
+      SYDEAR_CORE_AUTH_MODE: "local",
+      SYDEAR_CORE_MASTER_KEY: "33".repeat(32),
+      SYDEAR_GATEWAY_INTERNAL_URL: `http://127.0.0.1:${gwPort}`,
+    },
+    dbPath: join(dir, "core.db"),
+    log: { warn() {}, error() {} },
+  });
+  runtime.store.saveSydearKey("local-owner", "sk-syd-browser-sync-mock-key-0001");
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const coreBase = `http://127.0.0.1:${corePort}`;
+
+  const profile = mkdtempSync(join(tmpdir(), "sydear-chrome-sync-"));
+  const chrome = spawn(chromeBin, [
+    "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+
+  t.after(async () => {
+    chrome.kill("SIGKILL");
+    await runtime.close();
+    await new Promise(resolve => gwServer.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let err = "";
+    const timer = setTimeout(() => reject(new Error("chrome timeout: " + err)), 15_000);
+    chrome.stderr.on("data", chunk => {
+      err += chunk;
+      const m = err.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+  });
+  const listUrl = wsUrl.replace(/^ws:/, "http:").replace(/\/devtools\/browser\/.*$/, "/json/list");
+  let pageWs = "";
+  for (let i = 0; i < 50 && !pageWs; i++) {
+    const pages = await (await fetch(listUrl)).json();
+    pageWs = pages.find(x => x.type === "page")?.webSocketDebuggerUrl || "";
+    if (!pageWs) await new Promise(r => setTimeout(r, 50));
+  }
+  assert.ok(pageWs, "page target available");
+  const ws = new WebSocket(pageWs);
+  await new Promise(resolve => ws.addEventListener("open", resolve));
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener("message", ev => {
+    const msg = JSON.parse(ev.data);
+    if (pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async expression => {
+    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + " " + JSON.stringify(r.exceptionDetails.exception));
+    return r.result.value;
+  };
+  const waitFor = async (expr, label, ms = 10_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await evaluate(`Boolean(${expr})`)) return;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    const diag = await evaluate("JSON.stringify({ chat: document.getElementById('chat')?.innerText, swal: document.querySelector('.swal2-popup')?.innerText, settingsOpen: document.getElementById('settings')?.classList.contains('open'), keyState: document.getElementById('keyState')?.textContent })");
+    throw new Error("timeout waiting for: " + label + " | diag=" + diag);
+  };
+
+  await send("Page.enable");
+  await send("Runtime.enable");
+  await send("Page.navigate", { url: coreBase });
+  await waitFor("document.body.classList.contains('core-mode')", "core-mode loaded");
+  await waitFor("document.getElementById('sessionSyncNote').textContent.includes('ซิงค์ประวัติการสนทนากับเซิร์ฟเวอร์แล้ว')", "initial core sync finished");
+
+  // 1. Add a manual memory in Settings (with memory panel open, like a real user)
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('memoryDetails').open = true;
+    document.getElementById('newMemory').value = 'ชอบทำงานตอนกลางคืน';
+    document.getElementById('addMemory').click();
+  })()`);
+  await waitFor("document.getElementById('memoryList').textContent.includes('ชอบทำงานตอนกลางคืน')", "memory saved");
+  await evaluate("document.getElementById('toggleSettings').click()");
+
+  // 2. Send a chat message so a session is created & synced to Core
+  await evaluate(`(() => {
+    document.getElementById('input').value = 'สวัสดีจากเครื่องที่หนึ่ง';
+    document.getElementById('composer').requestSubmit();
+  })()`);
+  await new Promise(r => setTimeout(r, 300));
+  await evaluate("document.querySelector('.swal2-confirm')?.click()");
+  await waitFor("document.getElementById('chat').innerText.includes('คำตอบซิงค์ข้ามเครื่องสำเร็จ')", "reply rendered");
+  // Wait for server to have the synced session
+  const serverDeadline = Date.now() + 8000;
+  while (Date.now() < serverDeadline) {
+    const listed = runtime.store.listSessions("local-owner");
+    if (listed.sessions.length >= 1 && listed.sessions[0].messages.length >= 2) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  assert.equal(runtime.store.listSessions("local-owner").sessions.length, 1);
+  assert.equal(runtime.store.listMemories("local-owner").length, 1);
+
+  // 3. Simulate a brand-new device: wipe localStorage AND IndexedDB completely!
+  await evaluate(`(async () => {
+    localStorage.clear();
+    await new Promise((resolve) => {
+      const req = indexedDB.deleteDatabase('sydear-agent');
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    });
+  })()`);
+
+  // 4. Reload page — both chat history & memory must come back from Core server!
+  await send("Page.reload");
+  await waitFor("document.getElementById('chat')?.innerText?.includes('คำตอบซิงค์ข้ามเครื่องสำเร็จ')", "chat restored from Core");
+  assert.ok(await evaluate("document.getElementById('chat').innerText.includes('สวัสดีจากเครื่องที่หนึ่ง')"), "user message restored");
+  await waitFor("document.getElementById('memoryList')?.textContent?.includes('ชอบทำงานตอนกลางคืน')", "memory restored from Core");
+  await waitFor("document.getElementById('sessions')?.innerText?.includes('สวัสดีจากเครื่องที่หนึ่ง')", "session list restored from Core");
+});

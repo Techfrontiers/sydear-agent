@@ -174,7 +174,7 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
       return;
     }
     if (text === "/start") {
-      await send("SYDEAR พร้อมแล้ว ลองถามเวลาโลก หรือใช้ /reset เพื่อล้างประวัติ");
+      await send("SYDEAR Agent พร้อมให้บริการแล้ว ท่านสามารถสอบถามเวลา หรือใช้คำสั่ง /reset เพื่อล้างประวัติการสนทนา");
       await markDone(updateId);
       return;
     }
@@ -197,7 +197,7 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
       // only side effect. If even that send fails, the claim stays
       // "processing" and a replay will not retry it automatically.
       const timeout = err?.kind === "timeout" || /เกินกำหนด|ตอบช้า/.test(String(err?.message || ""));
-      await send(timeout ? String(err.message) : "ทำงานไม่สำเร็จ ลองตรวจคีย์ เครดิต หรือโมเดล");
+      await send(timeout ? String(err.message) : "ไม่สามารถดำเนินการได้สำเร็จ กรุณาตรวจสอบคีย์ เครดิต หรือโมเดล");
       await markDone(updateId);
       return;
     }

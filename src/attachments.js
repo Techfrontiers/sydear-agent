@@ -163,11 +163,11 @@ export function fitImagesToBudget(messages, budget = IMAGE_BUDGET_CHARS) {
 export function friendlyVisionError(message, { hadImages = false } = {}) {
   const msg = String(message || "");
   if (/does not support image|vision_input_requires|image input|image_url|multimodal|vision/i.test(msg))
-    return "โมเดลที่เลือกไม่รองรับการดูรูปภาพ ลองเปลี่ยนไปใช้โมเดลอื่นในเมนูเลือกโมเดล หรือเอารูปออกแล้วส่งเป็นข้อความ/ไฟล์แทน\n(" + msg + ")";
+    return "โมเดลที่เลือกไม่รองรับการดูรูปภาพ กรุณาเปลี่ยนไปใช้โมเดลอื่นในเมนูเลือกโมเดล หรือนำรูปออกแล้วส่งเป็นข้อความหรือไฟล์แทน\n(" + msg + ")";
   if (hadImages && /input exceeds max|input_too_large|ใหญ่เกินไป|413/i.test(msg))
-    return "รูปภาพหรือข้อความที่ส่งใหญ่เกินเพดานของเกตเวย์ ลองลดจำนวนรูปหรือย่อรูปให้เล็กลงแล้วส่งใหม่\n(" + msg + ")";
+    return "รูปภาพหรือข้อความที่ส่งใหญ่เกินเพดานของเกตเวย์ กรุณาลดจำนวนรูปหรือย่อรูปให้เล็กลงแล้วส่งใหม่อีกครั้ง\n(" + msg + ")";
   if (hadImages && /unsupported content part|unsupported_content_part|content.*list/i.test(msg))
-    return "ปลายทางนี้ไม่รับรูปภาพในรูปแบบที่ส่งไป ลองเอารูปออกหรือเปลี่ยนโมเดล/ผู้ให้บริการ\n(" + msg + ")";
+    return "ปลายทางนี้ไม่รับรูปภาพในรูปแบบที่ส่งไป กรุณานำรูปออก หรือเปลี่ยนโมเดลหรือผู้ให้บริการ\n(" + msg + ")";
   return msg;
 }
 

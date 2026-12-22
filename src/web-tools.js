@@ -373,14 +373,7 @@ function clampLimit(value) {
   return Math.min(n, WEB_SEARCH_MAX_LIMIT);
 }
 
-export async function searchPublicWeb(query, {
-  limit, timeoutMs = 10_000, fetchImpl = globalThis.fetch, signal,
-} = {}) {
-  const q = String(query ?? "").replace(/\s+/g, " ").trim();
-  if (!q) throw webError(400, "กรุณาระบุคำค้นหา");
-  if (Array.from(q).length > WEB_SEARCH_MAX_QUERY_CHARS)
-    throw webError(400, "คำค้นหายาวเกินไป (ไม่เกิน " + WEB_SEARCH_MAX_QUERY_CHARS + " ตัวอักษร)");
-  const max = clampLimit(limit);
+async function searchDuckDuckGo(q, max, { timeoutMs, fetchImpl, signal }) {
   const timer = withTimeout(timeoutMs, signal);
   try {
     let res;
@@ -393,7 +386,8 @@ export async function searchPublicWeb(query, {
       if (timer.timedOut()) throw webError(504, "หมดเวลาระหว่างรอบริการค้นหา", "timeout");
       throw webError(502, "เชื่อมต่อบริการค้นหาไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", "network");
     }
-    if (!res.ok) {
+    // DuckDuckGo answers 202 with a bot-challenge page to blocked (datacenter) IPs.
+    if (!res.ok || res.status === 202) {
       try { await res.body?.cancel?.(); } catch { /* ignore */ }
       throw webError(502, "บริการค้นหาไม่พร้อมใช้งานชั่วคราว (สถานะ " + res.status + ")");
     }
@@ -403,9 +397,60 @@ export async function searchPublicWeb(query, {
     const results = parseDuckDuckGoHtml(html, max);
     if (!results.length && /anomaly|captcha|unusual traffic/i.test(html))
       throw webError(502, "บริการค้นหาจำกัดการเข้าถึงชั่วคราว กรุณาลองใหม่อีกครั้งภายหลัง");
-    return { query: q, results };
+    return results;
   } finally {
     timer.clear();
+  }
+}
+
+// Fallback when DuckDuckGo refuses the server's IP: Wikipedia's public search API
+// (Thai Wikipedia first for Thai queries, then English).
+async function searchWikipedia(q, max, { timeoutMs, fetchImpl, signal }) {
+  const langs = /[\u0E00-\u0E7F]/.test(q) ? ["th", "en"] : ["en"];
+  for (const lang of langs) {
+    const timer = withTimeout(timeoutMs, signal);
+    try {
+      const res = await fetchImpl(
+        "https://" + lang + ".wikipedia.org/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=" + max +
+        "&srsearch=" + encodeURIComponent(q),
+        { method: "GET", redirect: "error", signal: timer.signal, headers: { "User-Agent": USER_AGENT, Accept: "application/json" } });
+      if (!res.ok) continue;
+      const data = JSON.parse(decodeBytes((await readCapped(res, WEB_FETCH_MAX_BYTES)).bytes));
+      const results = (Array.isArray(data?.query?.search) ? data.query.search : [])
+        .filter(item => item && typeof item.title === "string" && item.title)
+        .map(item => ({
+          title: item.title + " – Wikipedia",
+          url: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(item.title.replace(/ /g, "_")),
+          snippet: tidy(decodeEntities(String(item.snippet || "").replace(/<[^>]*>/g, ""))).replace(/\n+/g, " "),
+        })).slice(0, max);
+      if (results.length) return results;
+    } catch { /* try the next language / give up */ }
+    finally { timer.clear(); }
+  }
+  return [];
+}
+
+/**
+ * Searches the public web. DuckDuckGo HTML is the primary source; if it is
+ * unavailable (error or bot challenge) Wikipedia answers instead. Genuinely
+ * empty DuckDuckGo results are returned as-is. Result: { query, results, source }.
+ */
+export async function searchPublicWeb(query, {
+  limit, timeoutMs = 10_000, fetchImpl = globalThis.fetch, signal,
+} = {}) {
+  const q = String(query ?? "").replace(/\s+/g, " ").trim();
+  if (!q) throw webError(400, "กรุณาระบุคำค้นหา");
+  if (Array.from(q).length > WEB_SEARCH_MAX_QUERY_CHARS)
+    throw webError(400, "คำค้นหายาวเกินไป (ไม่เกิน " + WEB_SEARCH_MAX_QUERY_CHARS + " ตัวอักษร)");
+  const max = clampLimit(limit);
+  const opts = { timeoutMs, fetchImpl, signal };
+  try {
+    return { query: q, results: await searchDuckDuckGo(q, max, opts), source: "duckduckgo" };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    const fallback = await searchWikipedia(q, max, opts);
+    if (fallback.length) return { query: q, results: fallback, source: "wikipedia" };
+    throw err;
   }
 }
 

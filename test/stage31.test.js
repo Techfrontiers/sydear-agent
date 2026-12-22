@@ -41,7 +41,7 @@ test("provider adapter keeps SYDEAR default, streams, classifies errors, redacts
 
   const cases = [
     [401, "auth", /คีย์ไม่ถูกต้อง/],
-    [402, "quota", /เครดิตไม่พอ/],
+    [402, "quota", /เครดิตคงเหลือไม่เพียงพอ/],
     [429, "rate_limit", /เรียกถี่เกินเพดาน/],
     [500, "upstream", /เกตเวย์ตอบกลับผิดพลาด \(500\)/],
   ];

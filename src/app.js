@@ -3,6 +3,7 @@ import { McpClient } from "./mcp.js";
 import { registerClock } from "./skills.js";
 import { MODELS, streamChat } from "./gateway.js";
 import { GATEWAY_BASE } from "./provider.js";
+import { CREDIT_TOPUP_LABEL, CREDIT_TOPUP_URL, INSUFFICIENT_CREDITS, isCreditMessage } from "./credit-errors.js";
 import { originOf } from "./safe-url.js";
 import { envTimeouts } from "./timeouts.js";
 import {
@@ -444,6 +445,17 @@ function addAssistantFooter(el, metaText) {
   row.className = "meta-row";
   row.append(meta, copyButton("คัดลอก", () => el.rawText || ""));
   el.append(row);
+}
+
+function addCreditTopupLink(bubble) {
+  if (!bubble || typeof bubble.append !== "function") return;
+  const link = document.createElement("a");
+  link.className = "credit-topup-link";
+  link.href = CREDIT_TOPUP_URL;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = CREDIT_TOPUP_LABEL;
+  bubble.append(link);
 }
 
 function addMessage(role, text = "") {
@@ -1221,7 +1233,10 @@ $("composer").onsubmit = async e => {
   } catch (err) {
     finishTools();
     if (bubble && (bubble.rawText ?? bubble.textContent) === "กำลังคิด…") bubble.remove();
-    addMessage("error", current.signal.aborted ? "หยุดแล้ว" : friendlyVisionError(err.message, { hadImages }));
+    const shown = current.signal.aborted ? "หยุดแล้ว" : friendlyVisionError(err.message, { hadImages });
+    const errBubble = addMessage("error", shown);
+    if (!current.signal.aborted && (err?.code === INSUFFICIENT_CREDITS || isCreditMessage(shown)))
+      addCreditTopupLink(errBubble);
   } finally {
     current = null;
     sendBtn.hidden = modelEl.disabled = $("reset").disabled = false;

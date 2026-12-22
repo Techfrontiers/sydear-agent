@@ -9,6 +9,7 @@ import { createNoneProvider, createComputeProvider } from "./compute.js";
 import "./compute-instabox.js";
 import { MODELS } from "./provider.js";
 import { redactSecrets } from "./secrets.js";
+import { classifyCreditError, errorBodyText } from "./credit-errors.js";
 import { boundTimeout } from "./timeouts.js";
 import { createCoreStore, loadMasterKey } from "./core-store.js";
 import { extractIssuedKey, gatewayEndpoint, streamInternalChat } from "./core-chat.js";
@@ -501,8 +502,11 @@ export async function createCoreRuntime({
           let detail = "";
           try {
             const errBody = await upstream.json();
-            detail = redactSecrets(errBody?.error?.message || errBody?.message || "", extras);
+            detail = redactSecrets(errorBodyText(errBody), extras);
           } catch { /* ignore */ }
+          const credit = classifyCreditError(upstream.status, detail);
+          if (credit)
+            return sendJson(res, upstream.status, { error: credit.message, code: credit.code });
           return sendJson(res, upstream.status, {
             error: redactSecrets(detail || `เกตเวย์ตอบกลับผิดพลาด (${upstream.status})`, extras),
           });

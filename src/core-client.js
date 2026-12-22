@@ -3,7 +3,11 @@ import { classifyCreditError } from "./credit-errors.js";
 
 import { ComputeError } from "./compute.js";
 
-export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
+export function createCoreClient({
+  fetchImpl = globalThis.fetch,
+  retryDelaysMs = [400, 800, 1500],
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
   async function request(path, { method = "GET", body, signal } = {}) {
     const res = await fetchImpl(path, {
       method,
@@ -26,15 +30,25 @@ export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
 
   return {
     async me() {
-      try {
-        const { res, data } = await request("/api/me");
-        if (res.status === 404) return { mode: "static" };
-        if (res.status === 401) return { mode: "core", authenticated: false, ...data };
-        if (!res.ok) return { mode: "static" };
-        return { mode: "core", authenticated: true, ...data };
-      } catch {
-        return { mode: "static" };
+      // 404 = standalone static mode, 401 = genuinely signed out (no retry).
+      // 502/503/504 or a network error is a transient restart/gateway blip: retry
+      // with backoff and never fall back to static mode.
+      const TRANSIENT = new Set([502, 503, 504]);
+      let transient = false;
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+        if (attempt > 0) await sleep(retryDelaysMs[attempt - 1]);
+        try {
+          const { res, data } = await request("/api/me");
+          if (res.status === 404) return { mode: "static" };
+          if (res.status === 401) return { mode: "core", authenticated: false, ...data };
+          if (TRANSIENT.has(res.status)) { transient = true; continue; }
+          if (!res.ok) return { mode: "static" };
+          return { mode: "core", authenticated: true, ...data };
+        } catch {
+          transient = true;
+        }
       }
+      return transient ? { mode: "core", authenticated: false, transientError: true } : { mode: "static" };
     },
     async settings() {
       const { res, data } = await request("/api/settings");

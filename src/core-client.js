@@ -222,6 +222,85 @@ export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
       if (!res.ok) throw new Error(data.error || "ไม่สามารถเปิดดูข้อมูลลับได้");
       return data;
     },
+    async listJobs() {
+      const { res, data } = await request("/api/jobs");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการงานเบื้องหลังไม่สำเร็จ");
+      return data;
+    },
+    async createJob(payload) {
+      const { res, data } = await request("/api/jobs", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "ส่งงานเบื้องหลังไม่สำเร็จ");
+      return data;
+    },
+    async getJob(id) {
+      const { res, data } = await request("/api/jobs/" + encodeURIComponent(id));
+      if (!res.ok) throw new Error(data.error || "โหลดงานเบื้องหลังไม่สำเร็จ");
+      return data;
+    },
+    async cancelJob(id) {
+      const { res, data } = await request("/api/jobs/" + encodeURIComponent(id) + "/cancel", {
+        method: "POST", body: {},
+      });
+      if (!res.ok) throw new Error(data.error || "ยกเลิกงานไม่สำเร็จ");
+      return data;
+    },
+    async deleteJob(id) {
+      const { res, data } = await request("/api/jobs/" + encodeURIComponent(id), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบงานไม่สำเร็จ");
+      return data;
+    },
+    async listConnectors() {
+      const { res, data } = await request("/api/connectors");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการตัวเชื่อมต่อไม่สำเร็จ");
+      return data;
+    },
+    async createConnector(payload) {
+      const { res, data } = await request("/api/connectors", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "สร้างตัวเชื่อมต่อไม่สำเร็จ");
+      return data;
+    },
+    async updateConnector(id, patch) {
+      const { res, data } = await request("/api/connectors/" + encodeURIComponent(id), {
+        method: "PUT", body: patch,
+      });
+      if (!res.ok) throw new Error(data.error || "แก้ไขตัวเชื่อมต่อไม่สำเร็จ");
+      return data;
+    },
+    async deleteConnector(id) {
+      const { res, data } = await request("/api/connectors/" + encodeURIComponent(id), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบตัวเชื่อมต่อไม่สำเร็จ");
+      return data;
+    },
+    async listDrafts() {
+      const { res, data } = await request("/api/drafts");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการฉบับร่างไม่สำเร็จ");
+      return data;
+    },
+    // Creates a PENDING draft only. Never sends.
+    async createDraft(payload) {
+      const { res, data } = await request("/api/drafts", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "สร้างฉบับร่างไม่สำเร็จ");
+      return data;
+    },
+    // Only the explicit "ยืนยันส่งจริง" button calls this.
+    async sendDraft(id) {
+      const { res, data } = await request("/api/drafts/" + encodeURIComponent(id) + "/send", {
+        method: "POST", body: {},
+      });
+      if (!res.ok) {
+        const err = new Error(data.error || "ส่งไม่สำเร็จ");
+        err.draft = data.draft;
+        throw err;
+      }
+      return data;
+    },
+    async discardDraft(id) {
+      const { res, data } = await request("/api/drafts/" + encodeURIComponent(id) + "/discard", {
+        method: "POST", body: {},
+      });
+      if (!res.ok) throw new Error(data.error || "ยกเลิกฉบับร่างไม่สำเร็จ");
+      return data;
+    },
     async listRoutineRuns(id) {
       const { res, data } = await request("/api/routines/" + encodeURIComponent(id) + "/runs");
       if (!res.ok) throw new Error(data.error || "โหลดประวัติการทำงานไม่สำเร็จ");

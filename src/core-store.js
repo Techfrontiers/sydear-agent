@@ -23,6 +23,13 @@ import {
   SKILL_NAME_MAX_CHARS, isValidSkillSlug, normalizeSkillSlug,
 } from "./skills.js";
 import {
+  ACTIVE_JOB_STATUSES, MAX_ACTIVE_JOBS, MAX_JOBS_PER_USER,
+} from "./jobs.js";
+import {
+  CONNECTOR_PRESETS, MAX_CONNECTORS_PER_USER, MAX_DRAFTS_PER_USER,
+  normalizeConnectorCreate, normalizeConnectorPatch, normalizeDraftInput,
+} from "./connectors.js";
+import {
   MAX_VAULT_ITEMS_PER_USER, VAULT_LABEL_MAX_CHARS, computeVaultHint,
   isValidVaultKind, normalizeVaultPayload,
 } from "./vault.js";
@@ -190,6 +197,64 @@ function rowToVaultMeta(row) {
     hint: row.hint || "",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function rowToJob(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    title: row.title,
+    prompt: row.prompt,
+    status: row.status,
+    resultText: row.result_text || "",
+    errorText: row.error_text || "",
+    sessionId: row.session_id || null,
+    createdAt: Number(row.created_at),
+    startedAt: row.started_at == null ? null : Number(row.started_at),
+    finishedAt: row.finished_at == null ? null : Number(row.finished_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function parseConfigJson(raw) {
+  try {
+    const v = JSON.parse(raw || "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+
+// Public connector view: metadata + masked hint only. NEVER the secret.
+function rowToConnector(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    type: row.type,
+    name: row.name,
+    config: parseConfigJson(row.config_json),
+    hint: row.hint || "",
+    enabled: Boolean(row.enabled),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function rowToDraft(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    connectorId: row.connector_id,
+    connectorName: row.connector_name,
+    connectorType: row.connector_type,
+    action: row.action,
+    title: row.title || "",
+    recipient: row.recipient || "",
+    body: row.body,
+    status: row.status,
+    resultText: row.result_text || "",
+    errorText: row.error_text || "",
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
   };
 }
 
@@ -374,7 +439,56 @@ export function createCoreStore({
       PRIMARY KEY (user_id, id)
     );
     CREATE INDEX IF NOT EXISTS idx_user_vault_user_updated
-      ON user_vault(user_id, updated_at DESC);`);
+      ON user_vault(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS user_jobs (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      status TEXT NOT NULL,
+      result_text TEXT NOT NULL DEFAULT '',
+      error_text TEXT NOT NULL DEFAULT '',
+      session_id TEXT,
+      created_at INTEGER NOT NULL,
+      started_at INTEGER,
+      finished_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_jobs_user_created
+      ON user_jobs(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS user_connectors (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      hint TEXT NOT NULL DEFAULT '',
+      secret_enc TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS user_drafts (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      connector_id TEXT NOT NULL,
+      connector_name TEXT NOT NULL,
+      connector_type TEXT NOT NULL,
+      action TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      recipient TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      status TEXT NOT NULL,
+      result_text TEXT NOT NULL DEFAULT '',
+      error_text TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_drafts_user_created
+      ON user_drafts(user_id, created_at DESC);`);
 
   const selectStmt = db.prepare("SELECT * FROM user_settings WHERE user_id = ?");
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
@@ -627,6 +741,72 @@ export function createCoreStore({
 
     return { name, prompt, scheduleType, scheduleValue, timezone, deliverTo, enabled };
   }
+
+  // Background jobs statements (strictly scoped by user_id)
+  const ACTIVE_SQL = ACTIVE_JOB_STATUSES.map(v => "'" + v + "'").join(",");
+  const listJobsStmt = db.prepare(
+    "SELECT * FROM user_jobs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
+  );
+  const getJobStmt = db.prepare("SELECT * FROM user_jobs WHERE user_id = ? AND id = ?");
+  const countActiveJobsStmt = db.prepare(
+    "SELECT COUNT(*) AS count FROM user_jobs WHERE user_id = ? AND status IN (" + ACTIVE_SQL + ")",
+  );
+  const insertJobStmt = db.prepare(`INSERT INTO user_jobs (
+      user_id, id, title, prompt, status, result_text, error_text, session_id,
+      created_at, started_at, finished_at, updated_at
+    ) VALUES (?, ?, ?, ?, 'queued', '', '', ?, ?, NULL, NULL, ?)`);
+  const markJobRunningStmt = db.prepare(`UPDATE user_jobs
+    SET status = 'running', started_at = ?, updated_at = ?
+    WHERE user_id = ? AND id = ? AND status = 'queued'`);
+  const finishJobStmt = db.prepare(`UPDATE user_jobs
+    SET status = ?, result_text = ?, error_text = ?, session_id = COALESCE(?, session_id),
+        finished_at = ?, updated_at = ?
+    WHERE user_id = ? AND id = ? AND status IN (${ACTIVE_SQL})`);
+  const deleteJobStmt = db.prepare("DELETE FROM user_jobs WHERE user_id = ? AND id = ?");
+  const pruneJobsStmt = db.prepare(`DELETE FROM user_jobs
+    WHERE user_id = ? AND status NOT IN (${ACTIVE_SQL})
+      AND id NOT IN (
+        SELECT id FROM user_jobs WHERE user_id = ?
+        ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )`);
+  const failInterruptedJobsStmt = db.prepare(`UPDATE user_jobs
+    SET status = 'error', error_text = ?, finished_at = ?, updated_at = ?
+    WHERE status IN (${ACTIVE_SQL})`);
+
+  // Connector + draft statements (strictly scoped by user_id)
+  const listConnectorsStmt = db.prepare(
+    "SELECT * FROM user_connectors WHERE user_id = ? ORDER BY created_at ASC, rowid ASC",
+  );
+  const getConnectorStmt = db.prepare("SELECT * FROM user_connectors WHERE user_id = ? AND id = ?");
+  const countConnectorsStmt = db.prepare(
+    "SELECT COUNT(*) AS count FROM user_connectors WHERE user_id = ?",
+  );
+  const insertConnectorStmt = db.prepare(`INSERT INTO user_connectors (
+      user_id, id, type, name, config_json, hint, secret_enc, enabled, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const updateConnectorStmt = db.prepare(`UPDATE user_connectors
+    SET name = ?, config_json = ?, hint = ?, secret_enc = ?, enabled = ?, updated_at = ?
+    WHERE user_id = ? AND id = ?`);
+  const deleteConnectorStmt = db.prepare("DELETE FROM user_connectors WHERE user_id = ? AND id = ?");
+  const discardConnectorDraftsStmt = db.prepare(`UPDATE user_drafts
+    SET status = 'discarded', error_text = ?, updated_at = ?
+    WHERE user_id = ? AND connector_id = ? AND status IN ('pending', 'error')`);
+  const listDraftsStmt = db.prepare(
+    "SELECT * FROM user_drafts WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
+  );
+  const getDraftStmt = db.prepare("SELECT * FROM user_drafts WHERE user_id = ? AND id = ?");
+  const insertDraftStmt = db.prepare(`INSERT INTO user_drafts (
+      user_id, id, connector_id, connector_name, connector_type, action, title, recipient,
+      body, status, result_text, error_text, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)`);
+  const finishDraftStmt = db.prepare(`UPDATE user_drafts
+    SET status = ?, result_text = ?, error_text = ?, updated_at = ?
+    WHERE user_id = ? AND id = ? AND status IN ('pending', 'error')`);
+  const pruneDraftsStmt = db.prepare(`DELETE FROM user_drafts
+    WHERE user_id = ? AND id NOT IN (
+      SELECT id FROM user_drafts WHERE user_id = ?
+      ORDER BY created_at DESC, rowid DESC LIMIT ?
+    )`);
 
   function readRow(userId) {
     return selectStmt.get(asUserId(userId)) || null;
@@ -1213,6 +1393,161 @@ export function createCoreStore({
       const vid = asRecordId(itemId, "vault");
       const info = deleteVaultStmt.run(uid, vid);
       return { deleted: info.changes > 0 };
+    },
+
+    // ---------- Background jobs ----------
+    listJobs(userId) {
+      return listJobsStmt.all(asUserId(userId)).map(rowToJob);
+    },
+    getJob(userId, jobId) {
+      return rowToJob(getJobStmt.get(asUserId(userId), asRecordId(jobId, "job")));
+    },
+    countActiveJobs(userId) {
+      return Number(countActiveJobsStmt.get(asUserId(userId))?.count || 0);
+    },
+    createJob(userId, input = {}, { now = Date.now() } = {}) {
+      const uid = asUserId(userId);
+      if (Number(countActiveJobsStmt.get(uid)?.count || 0) >= MAX_ACTIVE_JOBS) {
+        throw httpError(429, `มีงานเบื้องหลังที่กำลังทำงานครบ ${MAX_ACTIVE_JOBS} งานแล้ว กรุณารอให้งานเสร็จหรือยกเลิกก่อน`);
+      }
+      const id = randomUUID();
+      insertJobStmt.run(uid, id, String(input.title), String(input.prompt), input.sessionId ?? null, now, now);
+      pruneJobsStmt.run(uid, uid, MAX_JOBS_PER_USER);
+      return rowToJob(getJobStmt.get(uid, id));
+    },
+    markJobRunning(userId, jobId, startedAt = Date.now()) {
+      const info = markJobRunningStmt.run(startedAt, startedAt, asUserId(userId), asRecordId(jobId, "job"));
+      return info.changes > 0;
+    },
+    // Only active jobs can be finished: a canceled job is never overwritten.
+    finishJob(userId, jobId, {
+      status, resultText = "", errorText = "", sessionId = null, finishedAt = Date.now(),
+    } = {}) {
+      if (!["done", "error", "canceled"].includes(status)) throw new Error("สถานะงานไม่ถูกต้อง");
+      const info = finishJobStmt.run(
+        status, String(resultText), String(errorText), sessionId, finishedAt, finishedAt,
+        asUserId(userId), asRecordId(jobId, "job"),
+      );
+      return info.changes > 0;
+    },
+    deleteJob(userId, jobId) {
+      const uid = asUserId(userId);
+      const jid = asRecordId(jobId, "job");
+      const row = getJobStmt.get(uid, jid);
+      if (!row) return { deleted: false };
+      if (ACTIVE_JOB_STATUSES.includes(row.status)) {
+        throw httpError(409, "งานนี้ยังทำงานอยู่ กรุณายกเลิกก่อนลบ");
+      }
+      return { deleted: deleteJobStmt.run(uid, jid).changes > 0 };
+    },
+    // Called once at startup: jobs cannot survive a process restart.
+    failInterruptedJobs(now = Date.now()) {
+      return failInterruptedJobsStmt.run("งานถูกขัดจังหวะเพราะเซิร์ฟเวอร์รีสตาร์ท กรุณาส่งงานใหม่อีกครั้ง", now, now).changes;
+    },
+
+    // ---------- Connector Hub ----------
+    connectorPresets() {
+      return CONNECTOR_PRESETS;
+    },
+    listConnectors(userId) {
+      return listConnectorsStmt.all(asUserId(userId)).map(rowToConnector);
+    },
+    getConnector(userId, connectorId) {
+      return rowToConnector(getConnectorStmt.get(asUserId(userId), asRecordId(connectorId, "connector")));
+    },
+    // Internal use only (sending a confirmed draft). Never exposed over the API.
+    getConnectorWithSecret(userId, connectorId) {
+      const row = getConnectorStmt.get(asUserId(userId), asRecordId(connectorId, "connector"));
+      if (!row) return null;
+      let secret;
+      try { secret = decryptSecret(row.secret_enc, masterKey); }
+      catch { throw httpError(500, "ไม่สามารถถอดรหัสข้อมูลของตัวเชื่อมต่อได้"); }
+      return { connector: rowToConnector(row), secret };
+    },
+    createConnector(userId, input = {}) {
+      const uid = asUserId(userId);
+      if (Number(countConnectorsStmt.get(uid)?.count || 0) >= MAX_CONNECTORS_PER_USER) {
+        throw httpError(400, `สร้างตัวเชื่อมต่อได้สูงสุด ${MAX_CONNECTORS_PER_USER} รายการ`);
+      }
+      const norm = normalizeConnectorCreate(input);
+      const id = randomUUID();
+      const now = Date.now();
+      insertConnectorStmt.run(
+        uid, id, norm.type, norm.name, JSON.stringify(norm.config), norm.hint,
+        encryptSecret(norm.secret, masterKey), 1, now, now,
+      );
+      return { connector: rowToConnector(getConnectorStmt.get(uid, id)) };
+    },
+    updateConnector(userId, connectorId, patch = {}) {
+      const uid = asUserId(userId);
+      const cid = asRecordId(connectorId, "connector");
+      const existing = getConnectorStmt.get(uid, cid);
+      if (!existing) throw httpError(404, "ไม่พบตัวเชื่อมต่อ");
+      const norm = normalizeConnectorPatch(rowToConnector(existing), patch);
+      updateConnectorStmt.run(
+        norm.name ?? existing.name,
+        norm.config !== undefined ? JSON.stringify(norm.config) : existing.config_json,
+        norm.hint ?? existing.hint,
+        norm.secret !== undefined ? encryptSecret(norm.secret, masterKey) : existing.secret_enc,
+        norm.enabled !== undefined ? (norm.enabled ? 1 : 0) : existing.enabled,
+        Date.now(), uid, cid,
+      );
+      return { connector: rowToConnector(getConnectorStmt.get(uid, cid)) };
+    },
+    deleteConnector(userId, connectorId) {
+      const uid = asUserId(userId);
+      const cid = asRecordId(connectorId, "connector");
+      const info = deleteConnectorStmt.run(uid, cid);
+      if (info.changes > 0) {
+        discardConnectorDraftsStmt.run("ตัวเชื่อมต่อถูกลบแล้ว ฉบับร่างนี้จึงถูกยกเลิก", Date.now(), uid, cid);
+      }
+      return { deleted: info.changes > 0 };
+    },
+
+    // ---------- Draft-and-Confirm cards ----------
+    listDrafts(userId) {
+      return listDraftsStmt.all(asUserId(userId)).map(rowToDraft);
+    },
+    getDraft(userId, draftId) {
+      return rowToDraft(getDraftStmt.get(asUserId(userId), asRecordId(draftId, "draft")));
+    },
+    // Creates a PENDING draft only. Sending is a separate, explicit step.
+    createDraft(userId, input = {}) {
+      const uid = asUserId(userId);
+      const connectorId = String(input.connectorId ?? input.connector_id ?? "").trim();
+      const connectorRow = connectorId ? getConnectorStmt.get(uid, asRecordId(connectorId, "connector")) : null;
+      if (!connectorRow) throw httpError(404, "ไม่พบตัวเชื่อมต่อที่เลือก");
+      const connector = rowToConnector(connectorRow);
+      if (!connector.enabled) throw httpError(409, "ตัวเชื่อมต่อนี้ถูกปิดใช้งานอยู่");
+      const norm = normalizeDraftInput(connector, input);
+      const id = randomUUID();
+      const now = Date.now();
+      insertDraftStmt.run(
+        uid, id, connector.id, connector.name, connector.type, norm.action,
+        norm.title, norm.recipient, norm.body, now, now,
+      );
+      pruneDraftsStmt.run(uid, uid, MAX_DRAFTS_PER_USER);
+      return { draft: rowToDraft(getDraftStmt.get(uid, id)) };
+    },
+    finishDraft(userId, draftId, { status, resultText = "", errorText = "", now = Date.now() } = {}) {
+      if (!["sent", "error", "discarded"].includes(status)) throw new Error("สถานะฉบับร่างไม่ถูกต้อง");
+      const uid = asUserId(userId);
+      const did = asRecordId(draftId, "draft");
+      finishDraftStmt.run(status, String(resultText), String(errorText), now, uid, did);
+      return rowToDraft(getDraftStmt.get(uid, did));
+    },
+    discardDraft(userId, draftId) {
+      const uid = asUserId(userId);
+      const did = asRecordId(draftId, "draft");
+      const row = getDraftStmt.get(uid, did);
+      if (!row) throw httpError(404, "ไม่พบฉบับร่าง");
+      if (row.status !== "pending" && row.status !== "error") {
+        throw httpError(409, row.status === "sent"
+          ? "ฉบับร่างนี้ถูกส่งไปแล้ว ไม่สามารถยกเลิกได้"
+          : "ฉบับร่างนี้ถูกยกเลิกไปแล้ว");
+      }
+      finishDraftStmt.run("discarded", "", "", Date.now(), uid, did);
+      return { draft: rowToDraft(getDraftStmt.get(uid, did)) };
     },
 
     close() {

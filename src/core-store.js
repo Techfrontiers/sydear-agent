@@ -18,6 +18,14 @@ import {
   DEFAULT_ROUTINE_TIMEZONE, DELIVER_TARGETS, MAX_ROUTINES_PER_USER, MAX_ROUTINE_RUNS,
   SCHEDULE_TYPES, computeNextRunAt, validateTimezone,
 } from "./routines.js";
+import {
+  MAX_SKILLS_PER_USER, SKILL_DESC_MAX_CHARS, SKILL_INSTRUCTIONS_MAX_CHARS,
+  SKILL_NAME_MAX_CHARS, isValidSkillSlug, normalizeSkillSlug,
+} from "./skills.js";
+import {
+  MAX_VAULT_ITEMS_PER_USER, VAULT_LABEL_MAX_CHARS, computeVaultHint,
+  isValidVaultKind, normalizeVaultPayload,
+} from "./vault.js";
 
 const SECRET_FIELDS = ["sydearApiKey", "instaboxApiKey", "telegramBotToken"];
 
@@ -157,6 +165,42 @@ function rowToSession(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function rowToSkill(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description || "",
+    instructions: row.instructions,
+    enabled: Boolean(row.enabled),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToVaultMeta(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    kind: row.kind,
+    label: row.label,
+    hint: row.hint || "",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function isEmptyPayloadPatch(payload) {
+  if (payload === undefined || payload === null) return true;
+  if (typeof payload === "string") return payload.trim() === "";
+  if (typeof payload === "object" && !Array.isArray(payload)) {
+    const vals = Object.values(payload);
+    return vals.length === 0 || vals.every((v) => v == null || String(v).trim() === "");
+  }
+  return false;
 }
 
 function rowToMemory(row) {
@@ -302,7 +346,35 @@ export function createCoreStore({
       PRIMARY KEY (user_id, id)
     );
     CREATE INDEX IF NOT EXISTS idx_routine_runs_lookup
-      ON routine_runs(user_id, routine_id, started_at DESC);`);
+      ON routine_runs(user_id, routine_id, started_at DESC);
+    CREATE TABLE IF NOT EXISTS user_skills (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      instructions TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id),
+      UNIQUE (user_id, slug)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_skills_user_updated
+      ON user_skills(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS user_vault (
+      user_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      hint TEXT NOT NULL DEFAULT '',
+      payload_enc TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_vault_user_updated
+      ON user_vault(user_id, updated_at DESC);`);
 
   const selectStmt = db.prepare("SELECT * FROM user_settings WHERE user_id = ?");
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
@@ -383,7 +455,50 @@ export function createCoreStore({
     "DELETE FROM user_memories WHERE user_id = ?",
   );
 
-  // Routine statements (strictly scoped by user_id)
+  // Skills statements (strictly scoped by user_id)
+  const listSkillsStmt = db.prepare(
+    "SELECT * FROM user_skills WHERE user_id = ? ORDER BY updated_at DESC, id ASC",
+  );
+  const countSkillsStmt = db.prepare(
+    "SELECT COUNT(*) AS count FROM user_skills WHERE user_id = ?",
+  );
+  const getSkillStmt = db.prepare(
+    "SELECT * FROM user_skills WHERE user_id = ? AND id = ?",
+  );
+  const getSkillBySlugStmt = db.prepare(
+    "SELECT * FROM user_skills WHERE user_id = ? AND slug = ?",
+  );
+  const insertSkillStmt = db.prepare(`INSERT INTO user_skills (
+      user_id, id, slug, name, description, instructions, enabled, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const updateSkillStmt = db.prepare(`UPDATE user_skills
+    SET slug = ?, name = ?, description = ?, instructions = ?, enabled = ?, updated_at = ?
+    WHERE user_id = ? AND id = ?`);
+  const deleteSkillStmt = db.prepare(
+    "DELETE FROM user_skills WHERE user_id = ? AND id = ?",
+  );
+
+  // Vault statements (strictly scoped by user_id)
+  const listVaultStmt = db.prepare(
+    "SELECT id, kind, label, hint, created_at, updated_at FROM user_vault WHERE user_id = ? ORDER BY updated_at DESC, id ASC",
+  );
+  const countVaultStmt = db.prepare(
+    "SELECT COUNT(*) AS count FROM user_vault WHERE user_id = ?",
+  );
+  const getVaultStmt = db.prepare(
+    "SELECT * FROM user_vault WHERE user_id = ? AND id = ?",
+  );
+  const insertVaultStmt = db.prepare(`INSERT INTO user_vault (
+      user_id, id, kind, label, hint, payload_enc, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const updateVaultStmt = db.prepare(`UPDATE user_vault
+    SET kind = ?, label = ?, hint = ?, payload_enc = ?, updated_at = ?
+    WHERE user_id = ? AND id = ?`);
+  const deleteVaultStmt = db.prepare(
+    "DELETE FROM user_vault WHERE user_id = ? AND id = ?",
+  );
+
+    // Routine statements (strictly scoped by user_id)
   const listRoutinesStmt = db.prepare(
     "SELECT * FROM user_routines WHERE user_id = ? ORDER BY created_at DESC, id ASC",
   );
@@ -893,6 +1008,211 @@ export function createCoreStore({
       if (!existing) throw httpError(404, "ไม่พบงานตั้งเวลา");
       const cap = Math.max(1, Math.min(MAX_ROUTINE_RUNS, Number(limit) || MAX_ROUTINE_RUNS));
       return listRoutineRunsStmt.all(uid, rid, cap).map(rowToRoutineRun);
+    },
+
+    // ---------- Skills Library ----------
+    listSkills(userId) {
+      const uid = asUserId(userId);
+      return listSkillsStmt.all(uid).map(rowToSkill);
+    },
+    getSkill(userId, skillId) {
+      const uid = asUserId(userId);
+      const sid = asRecordId(skillId, "skill");
+      return rowToSkill(getSkillStmt.get(uid, sid));
+    },
+    createSkill(userId, input = {}) {
+      const uid = asUserId(userId);
+      const count = Number(countSkillsStmt.get(uid)?.count || 0);
+      if (count >= MAX_SKILLS_PER_USER) {
+        throw httpError(400, `จำนวนทักษะครบขีดจำกัดสูงสุด ${MAX_SKILLS_PER_USER} รายการแล้ว`);
+      }
+      const name = String(input.name ?? "").replace(/\s+/g, " ").trim();
+      if (!name) throw httpError(400, "กรุณาระบุชื่อทักษะ");
+      if (name.length > SKILL_NAME_MAX_CHARS) {
+        throw httpError(400, `ชื่อทักษะยาวเกิน ${SKILL_NAME_MAX_CHARS} ตัวอักษร`);
+      }
+      const description = String(input.description ?? "").replace(/\s+/g, " ").trim();
+      if (description.length > SKILL_DESC_MAX_CHARS) {
+        throw httpError(400, `คำอธิบายทักษะยาวเกิน ${SKILL_DESC_MAX_CHARS} ตัวอักษร`);
+      }
+      const instructions = String(input.instructions ?? "").trim();
+      if (!instructions) throw httpError(400, "กรุณาระบุคำสั่งหรือขั้นตอนการทำงานของทักษะ");
+      if (instructions.length > SKILL_INSTRUCTIONS_MAX_CHARS) {
+        throw httpError(400, `คำสั่งทักษะยาวเกิน ${SKILL_INSTRUCTIONS_MAX_CHARS} ตัวอักษร`);
+      }
+
+      const id = randomUUID();
+      const explicitSlug = input.slug !== undefined && String(input.slug).trim() !== "";
+      let slug;
+      if (explicitSlug) {
+        slug = normalizeSkillSlug(input.slug);
+        if (!isValidSkillSlug(slug)) {
+          throw httpError(400, "รหัสเรียกทักษะต้องใช้ตัวอักษรภาษาอังกฤษพิมพ์เล็ก ตัวเลข และเครื่องหมายขีด (-) เท่านั้น");
+        }
+        if (getSkillBySlugStmt.get(uid, slug)) {
+          throw httpError(409, `รหัสเรียกทักษะ "/${slug}" ถูกใช้งานแล้ว`);
+        }
+      } else {
+        const baseSlug = normalizeSkillSlug(name, "skill-" + id.slice(0, 8));
+        slug = baseSlug;
+        let suffix = 2;
+        while (getSkillBySlugStmt.get(uid, slug)) {
+          const tail = "-" + suffix++;
+          slug = baseSlug.slice(0, Math.max(1, 48 - tail.length)).replace(/-+$/g, "") + tail;
+        }
+      }
+
+      const enabled = input.enabled === undefined ? 1 : (input.enabled ? 1 : 0);
+      const now = Date.now();
+      insertSkillStmt.run(uid, id, slug, name, description, instructions, enabled, now, now);
+      return { skill: rowToSkill(getSkillStmt.get(uid, id)) };
+    },
+    updateSkill(userId, skillId, patch = {}) {
+      const uid = asUserId(userId);
+      const sid = asRecordId(skillId, "skill");
+      const existing = getSkillStmt.get(uid, sid);
+      if (!existing) throw httpError(404, "ไม่พบทักษะที่ต้องการ");
+
+      const name = patch.name !== undefined
+        ? String(patch.name ?? "").replace(/\s+/g, " ").trim()
+        : existing.name;
+      if (!name) throw httpError(400, "กรุณาระบุชื่อทักษะ");
+      if (name.length > SKILL_NAME_MAX_CHARS) {
+        throw httpError(400, `ชื่อทักษะยาวเกิน ${SKILL_NAME_MAX_CHARS} ตัวอักษร`);
+      }
+
+      const description = patch.description !== undefined
+        ? String(patch.description ?? "").replace(/\s+/g, " ").trim()
+        : existing.description;
+      if (description.length > SKILL_DESC_MAX_CHARS) {
+        throw httpError(400, `คำอธิบายทักษะยาวเกิน ${SKILL_DESC_MAX_CHARS} ตัวอักษร`);
+      }
+
+      const instructions = patch.instructions !== undefined
+        ? String(patch.instructions ?? "").trim()
+        : existing.instructions;
+      if (!instructions) throw httpError(400, "กรุณาระบุคำสั่งหรือขั้นตอนการทำงานของทักษะ");
+      if (instructions.length > SKILL_INSTRUCTIONS_MAX_CHARS) {
+        throw httpError(400, `คำสั่งทักษะยาวเกิน ${SKILL_INSTRUCTIONS_MAX_CHARS} ตัวอักษร`);
+      }
+
+      let slug = existing.slug;
+      if (patch.slug !== undefined && String(patch.slug).trim() !== "") {
+        slug = normalizeSkillSlug(patch.slug);
+        if (!isValidSkillSlug(slug)) {
+          throw httpError(400, "รหัสเรียกทักษะต้องใช้ตัวอักษรภาษาอังกฤษพิมพ์เล็ก ตัวเลข และเครื่องหมายขีด (-) เท่านั้น");
+        }
+        const clash = getSkillBySlugStmt.get(uid, slug);
+        if (clash && clash.id !== sid) {
+          throw httpError(409, `รหัสเรียกทักษะ "/${slug}" ถูกใช้งานแล้ว`);
+        }
+      }
+
+      const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : existing.enabled;
+      const now = Date.now();
+      updateSkillStmt.run(slug, name, description, instructions, enabled, now, uid, sid);
+      return { skill: rowToSkill(getSkillStmt.get(uid, sid)) };
+    },
+    deleteSkill(userId, skillId) {
+      const uid = asUserId(userId);
+      const sid = asRecordId(skillId, "skill");
+      const info = deleteSkillStmt.run(uid, sid);
+      return { deleted: info.changes > 0 };
+    },
+
+    // ---------- Encrypted Vault ----------
+    listVaultItems(userId) {
+      const uid = asUserId(userId);
+      return listVaultStmt.all(uid).map(rowToVaultMeta);
+    },
+    getVaultItem(userId, itemId) {
+      const uid = asUserId(userId);
+      const vid = asRecordId(itemId, "vault");
+      return rowToVaultMeta(getVaultStmt.get(uid, vid));
+    },
+    createVaultItem(userId, input = {}) {
+      const uid = asUserId(userId);
+      const count = Number(countVaultStmt.get(uid)?.count || 0);
+      if (count >= MAX_VAULT_ITEMS_PER_USER) {
+        throw httpError(400, `จำนวนรายการในห้องนิรภัยครบขีดจำกัดสูงสุด ${MAX_VAULT_ITEMS_PER_USER} รายการแล้ว`);
+      }
+      const kind = String(input.kind ?? "").trim().toLowerCase();
+      if (!isValidVaultKind(kind)) {
+        throw httpError(400, "ประเภทข้อมูลในห้องนิรภัยไม่ถูกต้อง");
+      }
+      const label = String(input.label ?? "").replace(/\s+/g, " ").trim();
+      if (!label) throw httpError(400, "กรุณาระบุชื่อรายการ");
+      if (label.length > VAULT_LABEL_MAX_CHARS) {
+        throw httpError(400, `ชื่อรายการยาวเกิน ${VAULT_LABEL_MAX_CHARS} ตัวอักษร`);
+      }
+      const normalized = normalizeVaultPayload(kind, input.payload);
+      if (!normalized.ok) throw httpError(400, normalized.error);
+
+      const id = randomUUID();
+      const hint = computeVaultHint(kind, normalized.payload);
+      const payloadEnc = encryptSecret(JSON.stringify(normalized.payload), masterKey);
+      const now = Date.now();
+      insertVaultStmt.run(uid, id, kind, label, hint, payloadEnc, now, now);
+      return { item: rowToVaultMeta(getVaultStmt.get(uid, id)) };
+    },
+    updateVaultItem(userId, itemId, patch = {}) {
+      const uid = asUserId(userId);
+      const vid = asRecordId(itemId, "vault");
+      const existing = getVaultStmt.get(uid, vid);
+      if (!existing) throw httpError(404, "ไม่พบรายการในห้องนิรภัย");
+
+      const kind = patch.kind !== undefined
+        ? String(patch.kind ?? "").trim().toLowerCase()
+        : existing.kind;
+      if (!isValidVaultKind(kind)) {
+        throw httpError(400, "ประเภทข้อมูลในห้องนิรภัยไม่ถูกต้อง");
+      }
+      const label = patch.label !== undefined
+        ? String(patch.label ?? "").replace(/\s+/g, " ").trim()
+        : existing.label;
+      if (!label) throw httpError(400, "กรุณาระบุชื่อรายการ");
+      if (label.length > VAULT_LABEL_MAX_CHARS) {
+        throw httpError(400, `ชื่อรายการยาวเกิน ${VAULT_LABEL_MAX_CHARS} ตัวอักษร`);
+      }
+
+      let payloadEnc = existing.payload_enc;
+      let hint = existing.hint;
+      if (!isEmptyPayloadPatch(patch.payload)) {
+        const normalized = normalizeVaultPayload(kind, patch.payload);
+        if (!normalized.ok) throw httpError(400, normalized.error);
+        hint = computeVaultHint(kind, normalized.payload);
+        payloadEnc = encryptSecret(JSON.stringify(normalized.payload), masterKey);
+      } else if (kind !== existing.kind) {
+        try {
+          const decrypted = JSON.parse(decryptSecret(existing.payload_enc, masterKey));
+          hint = computeVaultHint(kind, decrypted);
+        } catch {
+          hint = computeVaultHint(kind, {});
+        }
+      }
+
+      const now = Date.now();
+      updateVaultStmt.run(kind, label, hint, payloadEnc, now, uid, vid);
+      return { item: rowToVaultMeta(getVaultStmt.get(uid, vid)) };
+    },
+    revealVaultItem(userId, itemId) {
+      const uid = asUserId(userId);
+      const vid = asRecordId(itemId, "vault");
+      const row = getVaultStmt.get(uid, vid);
+      if (!row) throw httpError(404, "ไม่พบรายการในห้องนิรภัย");
+      let payload;
+      try {
+        payload = JSON.parse(decryptSecret(row.payload_enc, masterKey));
+      } catch {
+        throw httpError(500, "ไม่สามารถถอดรหัสข้อมูลในห้องนิรภัยได้");
+      }
+      return { item: { ...rowToVaultMeta(row), payload } };
+    },
+    deleteVaultItem(userId, itemId) {
+      const uid = asUserId(userId);
+      const vid = asRecordId(itemId, "vault");
+      const info = deleteVaultStmt.run(uid, vid);
+      return { deleted: info.changes > 0 };
     },
 
     close() {

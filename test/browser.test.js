@@ -986,7 +986,7 @@ test("browser E2E: Core mode syncs chat history & memories across devices after 
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Page.navigate", { url: coreBase });
-  await waitFor("document.body?.classList?.contains('core-mode')", "core-mode loaded");
+  await waitFor("document.body?.classList?.contains('core-mode') && document.body?.dataset?.appReady === '1'", "core-mode loaded");
   await waitFor("document.getElementById('sessionSyncNote').textContent.includes('ซิงค์ประวัติการสนทนากับเซิร์ฟเวอร์แล้ว')", "initial core sync finished");
 
   // 1. Add a manual memory in Settings (with memory panel open, like a real user)
@@ -1131,7 +1131,7 @@ test("browser E2E: Core mode routines create, pause/resume, run-now, view runs, 
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Page.navigate", { url: coreBase });
-  await waitFor("document.body?.classList?.contains('core-mode')", "core-mode loaded");
+  await waitFor("document.body?.classList?.contains('core-mode') && document.body?.dataset?.appReady === '1'", "core-mode loaded");
 
   // 1. Open Settings -> Routines and create a routine
   await evaluate(`(() => {
@@ -1170,4 +1170,175 @@ test("browser E2E: Core mode routines create, pause/resume, run-now, view runs, 
   await evaluate("document.querySelector('.swal2-confirm').click()");
   await waitFor("!document.getElementById('routineList').innerText.includes('สรุปข่าวเช้า')", "routine deleted");
   assert.equal(runtime.store.listRoutines("local-owner").length, 0);
+});
+
+
+test("browser E2E: Core mode Skills Library (/slug chat injection, toggle, delete) and Encrypted Vault (mask, reveal, delete)", { skip: !chromeBin }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-skills-vault-"));
+  let lastGatewayRequest = null;
+  const gwServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    try { lastGatewayRequest = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {}
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write("data: " + JSON.stringify({
+      choices: [{ delta: { content: "สรุปตามทักษะเรียบร้อยแล้ว" }, finish_reason: "stop" }],
+    }) + "\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  const gwPort = await new Promise(resolve => gwServer.listen(0, "127.0.0.1", () => resolve(gwServer.address().port)));
+
+  const runtime = await createCoreRuntime({
+    env: {
+      SYDEAR_CORE_AUTH_MODE: "local",
+      SYDEAR_CORE_MASTER_KEY: "77".repeat(32),
+      SYDEAR_GATEWAY_INTERNAL_URL: `http://127.0.0.1:${gwPort}`,
+    },
+    dbPath: join(dir, "core.db"),
+    startRoutines: false,
+    log: { warn() {}, error() {} },
+  });
+  runtime.store.saveSydearKey("local-owner", "sk-syd-browser-phase3-mock-key-0001");
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const coreBase = `http://127.0.0.1:${corePort}`;
+
+  const profile = mkdtempSync(join(tmpdir(), "sydear-chrome-phase3-"));
+  const chrome = spawn(chromeBin, [
+    "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+
+  t.after(async () => {
+    chrome.kill("SIGKILL");
+    await runtime.close();
+    await new Promise(resolve => gwServer.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let err = "";
+    const timer = setTimeout(() => reject(new Error("chrome timeout: " + err)), 15_000);
+    chrome.stderr.on("data", chunk => {
+      err += chunk;
+      const m = err.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+  });
+  const listUrl = wsUrl.replace(/^ws:/, "http:").replace(/\/devtools\/browser\/.*$/, "/json/list");
+  let pageWs = "";
+  for (let i = 0; i < 50 && !pageWs; i++) {
+    const pages = await (await fetch(listUrl)).json();
+    pageWs = pages.find(x => x.type === "page")?.webSocketDebuggerUrl || "";
+    if (!pageWs) await new Promise(r => setTimeout(r, 50));
+  }
+  assert.ok(pageWs, "page target available");
+  const ws = new WebSocket(pageWs);
+  await new Promise(resolve => ws.addEventListener("open", resolve));
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener("message", ev => {
+    const msg = JSON.parse(ev.data);
+    if (pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async expression => {
+    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + " " + JSON.stringify(r.exceptionDetails.exception));
+    return r.result.value;
+  };
+  const waitFor = async (expression, label, timeoutMs = 10_000) => {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (await evaluate(expression)) return;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    throw new Error("timeout waiting for: " + label);
+  };
+
+  await send("Page.enable");
+  await send("Page.navigate", { url: coreBase + "/" });
+  await waitFor("document.body?.classList?.contains('core-mode') && document.body?.dataset?.appReady === '1'", "core mode active");
+
+  // Open Settings -> Skills Library & Vault panels
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('skillsPanel').open = true;
+    document.getElementById('vaultPanel').open = true;
+  })()`);
+
+  // 1. Create a Vault entry first and verify raw secret never appears in DOM or localStorage
+  const secretToken = "sk-e2e-VAULT-TOP-SECRET-7788";
+  await evaluate(`(() => {
+    document.getElementById('vaultKind').value = 'secret';
+    document.getElementById('vaultKind').dispatchEvent(new Event('change'));
+    document.getElementById('vaultLabel').value = 'คีย์บริการทดสอบ';
+    document.getElementById('vaultSecretValue').value = '${secretToken}';
+    document.getElementById('vaultSecretService').value = 'TestSvc';
+    document.getElementById('saveVaultBtn').click();
+  })()`);
+  await waitFor("document.getElementById('vaultList')?.innerText?.includes('คีย์บริการทดสอบ')", "vault item rendered");
+  assert.ok(await evaluate("document.getElementById('vaultList').innerText.includes('TestSvc · ••••7788')"), "masked hint rendered");
+  assert.ok(!(await evaluate(`document.body.innerText.includes('${secretToken}')`)), "raw secret not in DOM");
+  assert.ok(!(await evaluate(`JSON.stringify(localStorage).includes('${secretToken}')`)), "raw secret not in localStorage");
+
+  // 2. Reveal vault entry via SweetAlert2 modal and verify copy button
+  await evaluate(`[...document.querySelectorAll('#vaultList button')].find(b => b.textContent === 'ดูข้อมูล').click()`);
+  await waitFor(`document.querySelector('.swal2-popup')?.innerText?.includes('${secretToken}')`, "reveal modal shows secret");
+  assert.ok(await evaluate("document.querySelector('.swal2-popup .vault-copy-btn')?.textContent === 'คัดลอก'"), "copy button shown");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.querySelector('.swal2-popup')", "reveal modal closed");
+
+  // 3. Create a Skill, toggle it off and back on
+  await evaluate(`(() => {
+    document.getElementById('skillName').value = 'สรุปงานด่วน';
+    document.getElementById('skillSlug').value = 'quick-brief';
+    document.getElementById('skillDescription').value = 'สรุปสั้น 3 ข้อ';
+    document.getElementById('skillInstructions').value = 'SKILL_DIRECTIVE_BRIEF_3_BULLETS';
+    document.getElementById('saveSkillBtn').click();
+  })()`);
+  await waitFor("document.getElementById('skillList')?.innerText?.includes('/quick-brief')", "skill rendered");
+
+  await evaluate(`[...document.querySelectorAll('#skillList button')].find(b => b.textContent === 'ปิดใช้งาน').click()`);
+  await waitFor("document.querySelector('#skillList .routine-badge.paused')?.textContent === 'ปิดใช้งาน'", "skill disabled");
+  await evaluate(`[...document.querySelectorAll('#skillList button')].find(b => b.textContent === 'เปิดใช้งาน').click()`);
+  await waitFor("document.querySelector('#skillList .routine-badge.on')?.textContent === 'เปิดใช้งาน'", "skill re-enabled");
+
+  // 4. Close settings and send a /quick-brief chat message; verify system prompt has skill directive & NO vault secret
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('input').value = '/quick-brief สรุปงานวันนี้';
+    document.getElementById('composer').requestSubmit();
+  })()`);
+  await waitFor("document.getElementById('chat')?.innerText?.includes('สรุปตามทักษะเรียบร้อยแล้ว')", "chat reply received");
+  assert.ok(lastGatewayRequest, "gateway received chat request");
+  const systemMsg = lastGatewayRequest.messages.find(m => m.role === "system")?.content || "";
+  assert.ok(systemMsg.includes("SKILL_DIRECTIVE_BRIEF_3_BULLETS"), "skill instructions injected into system prompt");
+  assert.ok(!systemMsg.includes(secretToken), "vault secret must NEVER be injected into system prompt");
+
+  // 5. Delete Skill and Vault item via SweetAlert2 confirmations
+  await evaluate("document.getElementById('toggleSettings').click()");
+  await evaluate(`[...document.querySelectorAll('#skillList button')].find(b => b.textContent === 'ลบ').click()`);
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('ลบทักษะนี้?')", "skill delete confirm");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.getElementById('skillList').innerText.includes('/quick-brief')", "skill deleted");
+
+  await evaluate(`[...document.querySelectorAll('#vaultList button')].find(b => b.textContent === 'ลบ').click()`);
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('ลบรายการในห้องนิรภัย?')", "vault delete confirm");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.getElementById('vaultList').innerText.includes('คีย์บริการทดสอบ')", "vault item deleted");
+  assert.equal(runtime.store.listSkills("local-owner").length, 0);
+  assert.equal(runtime.store.listVaultItems("local-owner").length, 0);
 });

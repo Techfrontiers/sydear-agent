@@ -1,0 +1,16 @@
+{
+  "name": "sydear-agent",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Open-source personal agent bot with skills and MCP, powered by SYDEAR Gateway",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "for f in src/*.js channels/*.js test/*.js; do node --check \"$f\" || exit 1; done",
+    "start:telegram": "node channels/telegram.js",
+    "serve:web": "python3 -m http.server 8080 --bind 127.0.0.1"
+  }
+}

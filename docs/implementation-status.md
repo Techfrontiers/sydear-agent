@@ -1,0 +1,35 @@
+# สถานะการพัฒนา / Implementation Status
+
+อัปเดต: Stage 1 — Foundation & Validation (branch `stage-1/foundation-validation`)
+
+## สิ่งที่มีอยู่แล้วจาก v0.2 preview
+
+| ส่วน | สถานะ | หมายเหตุ |
+|---|---|---|
+| Agent Core (`src/agent.js`) | ใช้งานได้ | วงจรเรียกเครื่องมือสูงสุด 8 รอบ / 8 ครั้ง ไม่บันทึกเทิร์นที่ถูกขัดจังหวะ |
+| Tool Calling Loop | ใช้งานได้ | ต้องขออนุญาตก่อนเรียกเครื่องมือภายนอก ค่าเริ่มต้นปฏิเสธ |
+| Gateway client (`src/gateway.js`) | ใช้งานได้ | SSE streaming, โมเดล 9 ตัว, ข้อความ error ภาษาไทย |
+| MCP Client (`src/mcp.js`) | ใช้งานได้แบบจำกัด | Remote HTTPS เท่านั้น, protocol 2025-03-26, ไม่มี stdio/OAuth |
+| Skills Manager (`src/skills.js`) | ใช้งานได้แบบจำกัด | สกิลติดเครื่อง 2 ตัว เปิด/ปิดได้ ยังไม่มี registry |
+| Memory | ใช้งานได้แบบจำกัด | ข้อความที่ผู้ใช้เขียนเอง เก็บใน localStorage ไม่เข้ารหัส |
+| Telegram Bot (`channels/telegram.js`) | ใช้งานได้แบบจำกัด | เจ้าของคนเดียว แชทส่วนตัว ประวัติใน RAM |
+| Docker | มี Dockerfile | คอนเทนเนอร์รัน Telegram worker เป็น non-root |
+| BYOC | แผนเท่านั้น | ดู `docs/BYOC.md` ยังไม่เปิดใช้งาน |
+
+## สิ่งที่ Stage 1 เพิ่ม
+
+- `package.json` (`type: module`, engines Node >= 22, scripts: `test`, `check`,
+  `start:telegram`, `serve:web`) — เดิมไม่มีไฟล์นี้ โค้ด ESM พึ่งการเดาชนิดไฟล์ของ Node
+- `.env.example` แบบไม่มีคีย์จริง และ `.gitignore` กัน `.env.*` ยกเว้นตัวอย่าง
+- GitHub Actions CI: syntax check, unit tests (mock), Docker build, Docker smoke
+- Timeout ฝั่ง gateway (ค่าเริ่มต้น 180 วินาที) แยกจากปุ่มหยุดของผู้ใช้
+- ตรวจรูปข้อมูล MCP tools / skill definitions ก่อนใช้งาน
+- เทสต์เพิ่ม 9 เคส รวมเป็น 17 เคส
+- เอกสารสถานะ รายงานทดสอบ ปัญหาที่รู้ และ handoff
+
+## สิ่งที่ยังไม่ทำ (รอ Master Plan)
+
+- ฟีเจอร์ขนาดใหญ่ทุกชนิด, skill registry, MCP stdio/OAuth, persistent sessions
+- ล็อกอินบัญชี SYDEAR / โทเคนชั่วคราวแทนการวางคีย์เอง
+- BYOC, permission policies, scheduled jobs, native packaging
+- ไม่ merge เข้า `main` และไม่ deploy production ใน Stage นี้

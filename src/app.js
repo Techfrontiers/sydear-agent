@@ -18,7 +18,8 @@ for (const model of MODELS) {
   opt.value = opt.textContent = model;
   modelEl.append(opt);
 }
-modelEl.value = localStorage.getItem(MODEL_STORAGE) || MODELS[0];
+const storedModel = localStorage.getItem(MODEL_STORAGE);
+modelEl.value = MODELS.includes(storedModel) ? storedModel : MODELS[0];
 modelEl.addEventListener("change", () => localStorage.setItem(MODEL_STORAGE, modelEl.value));
 
 keyEl.value = localStorage.getItem(KEY_STORAGE) || "";
@@ -157,7 +158,7 @@ $("composer").onsubmit = async e => {
           chatEl.scrollTop = chatEl.scrollHeight;
         } });
         if (!answer) bubble.remove();
-        if (answer && result.usage) {
+        if (answer && Number.isFinite(result.usage?.total_tokens)) {
           const meta = document.createElement("span");
           meta.className = "meta";
           meta.textContent = model + " · " + result.usage.total_tokens + " tokens";
@@ -167,7 +168,7 @@ $("composer").onsubmit = async e => {
       },
       approve: (name, args) => {
         if (name === "local_clock") return true;
-        const target = servers.get(name.split("__")[0]).client.url;
+        const target = servers.get(name.split("__")[0])?.client.url || "MCP server";
         return confirm("อนุญาตให้ส่งข้อมูลนี้และเรียกเครื่องมือ?\n" + target + "\n" + name + "\n" + args +
           "\nผลลัพธ์จะส่งกลับให้โมเดล");
       },

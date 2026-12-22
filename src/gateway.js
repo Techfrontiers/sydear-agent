@@ -27,21 +27,30 @@ export const MODELS = [
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<{content:string, toolCalls:Array, usage:object|null}>}
  */
-export async function streamChat({ apiKey, model, messages, tools, onDelta, signal }) {
-  const res = await fetch(`${GATEWAY_BASE}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      stream: true,
-      ...(tools && tools.length ? { tools } : {}),
-    }),
-    signal,
-  });
+export async function streamChat({ apiKey, model, messages, tools, onDelta, signal, timeoutMs = 180000 }) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  let res;
+  try {
+    res = await fetch(`${GATEWAY_BASE}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        stream: true,
+        ...(tools && tools.length ? { tools } : {}),
+      }),
+      signal: combined,
+    });
+  } catch (err) {
+    if (timeout.aborted && !signal?.aborted)
+      throw new Error("เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง");
+    throw err;
+  }
 
   if (!res.ok) {
     let detail = "";
@@ -60,6 +69,7 @@ export async function streamChat({ apiKey, model, messages, tools, onDelta, sign
     );
   }
 
+  if (!res.body) throw new Error("เกตเวย์ไม่ได้ส่งข้อมูลกลับมา ลองใหม่อีกครั้ง");
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -69,7 +79,13 @@ export async function streamChat({ apiKey, model, messages, tools, onDelta, sign
 
   let complete = false;
   stream: for (;;) {
-    const { done, value } = await reader.read();
+    let done, value;
+    try { ({ done, value } = await reader.read()); }
+    catch (err) {
+      if (timeout.aborted && !signal?.aborted)
+        throw new Error("เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง");
+      throw err;
+    }
     if (done && !buffer) break;
     buffer += done ? "\n" : decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
@@ -84,7 +100,9 @@ export async function streamChat({ apiKey, model, messages, tools, onDelta, sign
         break stream;
       }
       if (!data) continue;
-      const chunk = JSON.parse(data);
+      let chunk;
+      try { chunk = JSON.parse(data); }
+      catch { throw new Error("ข้อมูลจากเกตเวย์ไม่ถูกต้อง ลองใหม่อีกครั้ง"); }
       if (chunk.error) throw new Error("Gateway stream error");
       const reason = chunk.choices?.[0]?.finish_reason;
       if (reason && !["stop", "tool_calls"].includes(reason)) throw new Error("คำตอบไม่สมบูรณ์");

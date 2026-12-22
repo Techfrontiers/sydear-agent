@@ -1,6 +1,6 @@
 # สถานะการพัฒนา / Implementation Status
 
-อัปเดต: Stage 2.4 — Data Integrity & Reliability (branch `stage-2/data-integrity-reliability`)
+อัปเดต: Stage 3.1 MVP — SYDEAR Gateway First, unified timeouts, ComputeProvider `none`/`instabox`
 
 ## สิ่งที่มีอยู่แล้วจาก v0.2 preview
 
@@ -84,3 +84,12 @@
   offset เลื่อนหลังจัดการเสร็จ ไม่ retry side effect ที่ยืนยันผลไม่ได้
 - Docker volume `/data` สำหรับ SQLite non-root
 - รายละเอียด: `docs/storage-architecture.md`, `docs/data-integrity.md`
+
+## Stage 3.1 — MVP
+
+- SYDEAR Gateway `https://sydear.space/v1` ยังเป็นค่าเริ่มต้น โมเดลเดิม 9 ตัว
+- Provider adapter แบบ OpenAI-compatible รองรับ custom base URL แบบขั้นสูง พร้อมตรวจ URL/TLS/redirect
+- Timeout รวมทั้งเว็บและ Telegram: LLM 90 วิ, tool/compute 180 วิ, ทั้งเทิร์น 10 นาที
+- `ComputeProvider` ค่าเริ่มต้น `none`; `instabox` ใช้ `INSTABOX_API_KEY` รูปแบบ `ibk_...` และหัวข้อ `X-API-Key`
+- เครื่องมือ compute โผล่เฉพาะเมื่อไม่ใช่ `none` และงานเปลี่ยนเครื่องต้องอนุมัติรายครั้ง
+- คู่มือ: `docs/instabox-setup-th.md`

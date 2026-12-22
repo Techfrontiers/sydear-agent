@@ -113,3 +113,10 @@
   ไม่ต้องยืนยัน ตอนนี้ชุดที่ส่งต่างจากที่ตรวจ = ต้องยืนยันตาม requirement
 - LICENSE เสนอ Apache-2.0 แต่ยังไม่อนุมัติ ไม่เพิ่มไฟล์ รอ Final Approval
   จากมังคุด ไม่ merge ไม่เริ่ม Stage 3
+
+## Stage 3.1 MVP
+
+- ส่ง SYDEAR Gateway First, timeout รวม, ComputeProvider `none`/`instabox`
+- InstaBox ใช้คีย์ `ibk_...` ผ่านหัวข้อ `X-API-Key` และตัวแปร `INSTABOX_API_KEY`
+- เทสต์ mock ทั้งหมด ไม่ใช้เครดิตจริง
+- `npm test` ผ่าน 91, ข้าม browser opt-in 4, `npm run check` ผ่าน

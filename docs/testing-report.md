@@ -104,3 +104,18 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | P1-08 เปลี่ยนหลัง revalidation ก่อน dispatch, ปฏิเสธ | ผ่าน dispatch เฉพาะเนื้อหาตรวจสุดท้าย ปฏิเสธ = 0 dispatch |
 | เบราว์เซอร์จริง Chromium multi-tab | ผ่าน 4/4 (opt-in) |
 | เทสต์รวม | `npm test` ผ่าน 84, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |
+
+## Stage 3.1 MVP
+
+ทุกเทสต์ใช้ mock ไม่เรียก SYDEAR Gateway จริง และไม่เรียก InstaBox จริง
+
+| การทดสอบ | ผล |
+|---|---|
+| Provider adapter: stream, error auth/quota/429/5xx, redaction | ผ่าน |
+| Custom base URL: HTTPS, ห้ามฝังคีย์, SSRF, redirect ไม่ส่งคีย์, ยืนยัน origin | ผ่าน |
+| Timeout รวม: LLM 90 วิ, tool/compute 180 วิ, ทั้งเทิร์น 10 นาที, ขอบเขต env | ผ่าน |
+| Compute `none`: สถานะไทย, not_configured, ไม่เสนอเครื่องมือ | ผ่าน |
+| Compute `instabox` mock: `X-API-Key`, wake/exec/ไฟล์/screenshot/pause, คีย์ไม่รั่ว, path jail | ผ่าน |
+| Compute approval: งานเปลี่ยนเครื่องขออนุมัติ, ปฏิเสธแล้วไม่เรียกเครื่อง | ผ่าน |
+| เทสต์เดิม Stage 1–2.4 | ผ่านครบ ไม่ลดจำนวน |
+| เทสต์รวม | `npm test` ผ่าน 91, ข้าม browser opt-in 4, `npm run check` ผ่าน |

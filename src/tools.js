@@ -15,6 +15,7 @@ export class ToolRegistry {
       endpoint: metadata.endpoint || null,
       remoteToolName: metadata.remoteToolName || null,
       connectionId: metadata.connectionId || null,
+      readOnly: Boolean(metadata.readOnly),
       generation: nextGeneration++,
     });
     this.#tools.set(name, {
@@ -46,6 +47,10 @@ export class ToolRegistry {
     try { args = argsJson ? JSON.parse(argsJson) : {}; }
     catch { return `อาร์กิวเมนต์ของ ${name} ไม่ใช่ JSON ที่ถูกต้อง`; }
     try { return String(await tool.run(args, signal)); }
-    catch (err) { return `เครื่องมือ ${name} ทำงานพลาด: ${err?.message ?? err}`; }
+    catch (err) {
+      const message = String(err?.message ?? err).replace(/Bearer\s+\S+/gi, "[redacted]")
+        .replace(/\bibk_[A-Za-z0-9]+/g, "[redacted]");
+      return `เครื่องมือ ${name} ทำงานพลาด: ${message}`;
+    }
   }
 }

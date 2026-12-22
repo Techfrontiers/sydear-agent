@@ -2,17 +2,35 @@ import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { runTurn } from "../src/agent.js";
 import { MODELS, streamChat } from "../src/gateway.js";
+import { resolveProviderConfig } from "../src/provider.js";
 import { registerClock } from "../src/skills.js";
 import { ToolRegistry } from "../src/tools.js";
 import { createSessionManager } from "../src/sessions.js";
+import { readTimeouts } from "../src/timeouts.js";
+import {
+  computeSystemPrompt, createComputeProvider, readComputeConfig, registerComputeTools,
+} from "../src/compute.js";
+import "../src/compute-instabox.js";
 
 export function createBot(env, request = fetch, chat = streamChat, store = null) {
   const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner,
     SYDEAR_API_KEY: apiKey, SYDEAR_MODEL: model = MODELS[0] } = env;
-  if (!token || !apiKey || !/^[1-9]\d*$/.test(owner) || !MODELS.includes(model))
+  const providerConfig = resolveProviderConfig(env, { apiKey });
+  const allowedModels = providerConfig.id === "custom" ? providerConfig.models : MODELS;
+  if (!token || !providerConfig.apiKey || !/^[1-9]\d*$/.test(owner) || !allowedModels.includes(model))
     throw new Error("Check TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, SYDEAR_API_KEY and SYDEAR_MODEL");
+  const timeouts = readTimeouts(env);
+  const computeConfig = readComputeConfig(env);
+  const compute = createComputeProvider({
+    provider: computeConfig.provider,
+    apiKey: computeConfig.apiKey,
+    machineId: computeConfig.machineId,
+    autoPauseMinutes: computeConfig.autoPauseMinutes,
+    timeoutMs: timeouts.toolMs,
+  });
   const registry = new ToolRegistry();
   registerClock(registry);
+  registerComputeTools(registry, compute, { timeoutMs: timeouts.toolMs });
   const history = [];
   let offset = 0;
   // Opt-in persistence: SYDEAR_PERSIST_HISTORY=1 with an injected store
@@ -89,6 +107,44 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
     await store.put("meta", metaOwner, "processed-" + updateId,
       { status: "done", at: Date.now() });
   }
+  let approvalWaiter = null;
+  async function persistOffset(nextOffset) {
+    if (persist) await store.put("meta", metaOwner, "offset", { offset: nextOffset });
+    offset = nextOffset;
+  }
+  async function drainApprovalUpdates() {
+    while (approvalWaiter) {
+      const updates = await api("getUpdates", { offset, timeout: 25, allowed_updates: ["message"] });
+      for (const update of updates) {
+        const nextOffset = update.update_id + 1;
+        const message = update?.message;
+        const fromOwner = message?.chat?.type === "private" &&
+          String(message.from?.id) === owner && String(message.chat.id) === owner;
+        const text = message?.text?.trim() || "";
+        if (fromOwner && approvalWaiter && (text === "อนุมัติ" || text === "/approve" ||
+            text === "ปฏิเสธ" || text === "/deny")) {
+          const waiter = approvalWaiter;
+          approvalWaiter = null;
+          await persistOffset(nextOffset);
+          waiter(text === "อนุมัติ" || text === "/approve");
+          break;
+        }
+        await persistOffset(nextOffset);
+      }
+    }
+  }
+  async function approveTelegram(name, args, descriptor, sendNotice) {
+    if (name === "local_clock" || descriptor?.kind === "local") return true;
+    if (descriptor?.kind === "compute" && descriptor.readOnly) return true;
+    if (descriptor?.kind === "compute") {
+      const pending = new Promise(resolve => { approvalWaiter = resolve; });
+      await sendNotice("ขออนุมัติงานบนเครื่อง\nเครื่องมือ: " + name + "\n" + args +
+        "\nตอบ อนุมัติ หรือ ปฏิเสธ");
+      await drainApprovalUpdates();
+      return pending;
+    }
+    return false;
+  }
   async function handle(update) {
     const message = update?.message;
     const updateId = update?.update_id;
@@ -121,16 +177,22 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
     const historyBefore = history.length;
     try {
       const result = await runTurn({
-        text, history, registry, system: "คุณคือ SYDEAR Agent ตอบภาษาของผู้ใช้ ใช้ local_clock เมื่อถามเวลา",
-        signal: AbortSignal.timeout(90000), approve: name => name === "local_clock",
-        chat: opts => chat({ ...opts, apiKey, model }),
+        text, history, registry,
+        system: "คุณคือ SYDEAR Agent ตอบภาษาของผู้ใช้ ใช้ local_clock เมื่อถามเวลา" +
+          computeSystemPrompt(compute),
+        timeouts, approve: (name, args, descriptor) => approveTelegram(name, args, descriptor, send),
+        chat: opts => chat({
+          ...opts, apiKey: providerConfig.apiKey, model,
+          timeoutMs: timeouts.llmMs, baseUrl: providerConfig.baseUrl,
+        }),
       });
       answer = result.content;
-    } catch {
+    } catch (err) {
       // Model/tool failure: no answer was sent yet, error notice is the
       // only side effect. If even that send fails, the claim stays
       // "processing" and a replay will not retry it automatically.
-      await send("ทำงานไม่สำเร็จ ลองตรวจคีย์ เครดิต หรือโมเดล");
+      const timeout = err?.kind === "timeout" || /เกินกำหนด|ตอบช้า/.test(String(err?.message || ""));
+      await send(timeout ? String(err.message) : "ทำงานไม่สำเร็จ ลองตรวจคีย์ เครดิต หรือโมเดล");
       await markDone(updateId);
       return;
     }
@@ -162,11 +224,12 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
       await handle(update);
       // Offset advances only AFTER the update is fully handled (or
       // safely claimed as unconfirmed), never before processing.
-      const nextOffset = update.update_id + 1;
+      // Approval replies consumed during the turn may already have
+      // moved offset forward; never rewind it.
+      const nextOffset = Math.max(offset, update.update_id + 1);
       // Persist first: if the write fails, in-memory offset must not
       // advance past what is stored (P1-05).
-      if (persist) await store.put("meta", metaOwner, "offset", { offset: nextOffset });
-      offset = nextOffset;
+      if (nextOffset !== offset) await persistOffset(nextOffset);
     }
   };
 }
@@ -177,7 +240,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { createSQLiteStorage } = await import("../src/storage-sqlite.js");
     store = await createSQLiteStorage(process.env.SYDEAR_DB_PATH || "sydear-agent.db").init();
   }
-  const poll = createBot(process.env, fetch, streamChat, store);
+  const poll = createBot(process.env, fetch, (opts) => {
+    const cfg = resolveProviderConfig(process.env, { apiKey: process.env.SYDEAR_API_KEY });
+    return streamChat({ ...opts, apiKey: cfg.apiKey, baseUrl: cfg.baseUrl });
+  }, store);
   console.log("SYDEAR Telegram polling started");
   for (;;) {
     try { await poll(); }

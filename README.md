@@ -28,6 +28,7 @@ npm run serve:web
 3. ความจำรายการเก็บใน IndexedDB (ยืนยันก่อนบันทึก) ความจำเดิมใน localStorage แสดงในตัวอย่างก่อนส่งและแนบไปจริงตรงกัน คีย์เก็บใน localStorage แบบไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น ถ้าเบราว์เซอร์ใช้ IndexedDB ไม่ได้ ระบบเตือนและข้อมูลรายการจะหายเมื่อปิดหน้า ต้นฉบับความจำเดิมจะไม่ถูกลบ
 4. เพิ่ม MCP ด้วยชื่อสั้นและ HTTPS URL ใช้ Bearer token แยกเมื่อจำเป็น การเชื่อมต่ออยู่ในหน่วยความจำของหน้าเว็บ ต้องเปิด CORS และ expose Mcp-Session-Id หากใช้ session
 5. ตรวจชื่อ ปลายทาง และข้อมูลก่อนอนุญาตทุกครั้ง ผลลัพธ์จะส่งให้โมเดล การหยุดไม่ย้อนงานที่เกิดขึ้นแล้ว เริ่มแชทใหม่เพื่อล้างประวัติเดิม
+6. ค่าเริ่มต้นไม่ต่อเครื่อง ถ้าต้องการ InstaBox ให้อ่าน [docs/instabox-setup-th.md](docs/instabox-setup-th.md) แล้วใส่คีย์ `ibk_...` ของคุณเอง
 
 ### Telegram บน VPS / Self-hosted bot
 
@@ -40,7 +41,11 @@ TELEGRAM_BOT_TOKEN=replace_with_bot_token
 TELEGRAM_OWNER_ID=replace_with_numeric_user_id
 SYDEAR_API_KEY=replace_with_gateway_key
 SYDEAR_MODEL=glm-5.3-flash
+SYDEAR_COMPUTE_PROVIDER=none
+# INSTABOX_API_KEY=ibk_replace_with_your_own_key
 ```
+
+Timeout ค่าเริ่มต้นใช้ร่วมกันทั้งเว็บและ Telegram: คำขอโมเดล 90 วินาที ขั้นเครื่องมือ/เครื่อง 180 วินาที ทั้งเทิร์น 10 นาที ปรับได้ด้วย `SYDEAR_LLM_TIMEOUT_MS` `SYDEAR_TOOL_TIMEOUT_MS` `SYDEAR_TURN_TIMEOUT_MS`
 
 รันด้วย Node.js 24 หรือ Docker เลือกวิธีเดียว
 
@@ -54,7 +59,7 @@ docker run -d --name sydear-agent --restart unless-stopped --env-file "$HOME/.sy
 ```
 
 รองรับข้อความส่วนตัวจากเจ้าของเท่านั้น ลอง /start ถามเวลา และ /reset
-ประวัติอยู่ใน RAM เป็นค่าเริ่มต้น เปิด `SYDEAR_PERSIST_HISTORY=1` เพื่อเก็บประวัติ/offset ใน SQLite (Docker ใช้ volume `/data`) แยกจากเว็บ มีเฉพาะนาฬิกา ไม่มี MCP หรือ shell บน Telegram ข้อความที่ประมวลผลแล้วหรือผลส่งยืนยันไม่ได้จะไม่ถูกทำซ้ำอัตโนมัติหลังรีสตาร์ต คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway
+ประวัติอยู่ใน RAM เป็นค่าเริ่มต้น เปิด `SYDEAR_PERSIST_HISTORY=1` เพื่อเก็บประวัติ/offset ใน SQLite (Docker ใช้ volume `/data`) แยกจากเว็บ ค่าเริ่มต้นมีนาฬิกาและไม่มี MCP เมื่อตั้ง `SYDEAR_COMPUTE_PROVIDER=instabox` จะเปิดเครื่องมือเครื่อง โดยงานที่เปลี่ยนเครื่องต้องตอบ `อนุมัติ` ก่อน ข้อความที่ประมวลผลแล้วหรือผลส่งยืนยันไม่ได้จะไม่ถูกทำซ้ำอัตโนมัติหลังรีสตาร์ต คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway คีย์ InstaBox ส่งเฉพาะหัวข้อ `X-API-Key`
 
 ### Tests / การทดสอบ
 
@@ -83,6 +88,7 @@ qwen-SEA-LION-v5-397b-a17b-plus
 - [x] Streaming chat, bounded agent loop, bundled skill toggles, remote MCP tools
 - [x] Editable browser memory and private self-hosted Telegram adapter
 - [ ] Verify live tool support per model, metering and spending limits
+- [x] ComputeProvider `none` (ค่าเริ่มต้น) และ `instabox` ผ่านคีย์ของผู้ใช้เอง — ดู [docs/instabox-setup-th.md](docs/instabox-setup-th.md)
 - [ ] [Computer · Bring Your Own Compute (BYOC)](docs/BYOC.md) — optional user-owned cloud sandbox or VPS, billed separately from model usage
 - [x] Persistent sessions (opt-in) and user-confirmed long-term memory
 - [ ] Permission policies and audited scheduled jobs

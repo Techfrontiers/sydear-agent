@@ -89,3 +89,9 @@ qwen-SEA-LION-v5-397b-a17b-plus
 - [ ] Skill registry, isolated local runner, PWA and native packaging
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for module boundaries and limitations.
+
+## License
+
+SYDEAR Agent เผยแพร่ภายใต้ [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`)
+
+Licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only). See [LICENSE](LICENSE).

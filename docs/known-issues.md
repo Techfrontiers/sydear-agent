@@ -35,10 +35,9 @@
 - Docker build/container ยืนยันจาก CI แล้ว แต่ยังไม่ smoke test
   ด้วย config จริงบน VPS แยกต่างหาก
 - โมเดลแต่ละตัวยังไม่ยืนยัน tool calling กับ gateway จริง
-- คีย์และความจำใน localStorage ไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น
-- ประวัติแชทเว็บและ Telegram อยู่ใน RAM ปิดแล้วหาย
+- คีย์ใน localStorage และความจำใน IndexedDB ไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น
+- ประวัติถาวรเป็น opt-in: เว็บปิดเป็นค่าเริ่มต้น Telegram ต้องตั้ง SYDEAR_PERSIST_HISTORY=1
 - MCP: ไม่มี stdio, OAuth, reconnect อัตโนมัติ และต้องเปิด CORS ฝั่ง server
-- Telegram: process เดียวต่อ token, offset อยู่ใน RAM รีสตาร์ตอาจได้ข้อความซ้ำ
-  และข้อความที่ส่งไม่สำเร็จหลัง offset เลื่อนแล้วจะไม่ถูกส่งซ้ำ
+- Telegram: process เดียวต่อ token; เปิด persistence แล้ว offset/ประวัติคงข้าม restart และกัน replay ซ้ำ แต่ข้อความที่ส่งไม่สำเร็จหลัง offset เลื่อนแล้วยังไม่ถูกส่งซ้ำ
 - BYOC เป็นแผนเท่านั้น ยังไม่มีโค้ด
 - PWA มี manifest แต่ยังไม่มี service worker และไอคอน

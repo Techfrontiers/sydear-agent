@@ -47,3 +47,12 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | SessionManager: สร้าง/ต่อเทิร์น/กันซ้ำ/เปลี่ยนชื่อ/ค้นหา/ลบ/แยก owner+channel/กู้หลัง restart | ผ่าน |
 | Telegram persistence: restart แล้วประวัติกลับมา, replay update เดิมไม่ซ้ำ, offset ถูกบันทึก | ผ่าน |
 | เว็บเดิมทั้งหมด (ประวัติถาวรปิดเป็นค่าเริ่มต้น) | ผ่าน ไม่เปลี่ยนพฤติกรรมเดิม |
+
+## Stage 2.3 + Acceptance
+
+| การทดสอบ | ผล |
+|---|---|
+| MemoryManager: confirm gate, CRUD, toggle, scope, relevance, แยก owner, migration, ปฏิเสธฟิลด์ลับ | ผ่าน |
+| Acceptance เบราว์เซอร์ Chromium จริง + IndexedDB จริง + mock Gateway: "จำไว้ว่าฉันชื่อไซเดียร์ และใช้เวลาไทยในการทำรายงาน" → ยืนยัน → reload → ห้องใหม่ → ถามชื่อ/เขตเวลา | ผ่าน ตอบถูกจากบริบทความจำ |
+| ลบความจำ → ห้องใหม่ → ถามซ้ำ | ผ่าน ตอบไม่ทราบ และ system prompt ไม่มีข้อมูลที่ลบแล้ว |
+| เทสต์รวมทั้งหมด | ดูผล `npm test` ล่าสุดในรายงาน handoff |

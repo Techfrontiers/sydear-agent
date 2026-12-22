@@ -110,6 +110,14 @@
     <p>เก็บในเบราว์เซอร์ ส่งให้โมเดลทุกครั้ง ลบข้อความแล้วบันทึกเพื่อล้าง ห้ามใส่รหัสลับ</p>
     <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น เรียกฉันว่าไซเดียร์ ตอบเป็นภาษาไทย"></textarea>
     <button id="saveMemory">บันทึกความจำ</button> <span id="saved" role="status"></span>
+    <div class="row">
+      <input id="newMemory" type="text" placeholder="เพิ่มความจำรายการใหม่" aria-label="เพิ่มความจำ">
+      <button id="addMemory" type="button">เพิ่มความจำ</button>
+      <button id="migrateMemory" type="button">ย้ายความจำเดิมเข้ารายการ</button>
+    </div>
+    <div id="memoryList"></div>
+    <p>ความจำที่จะส่งให้โมเดลกับข้อความถัดไป:</p>
+    <pre id="memoryPreview">ไม่มี</pre>
   </details>
   <details><summary>เครื่องมือภายนอก · MCP</summary>
     <p>เชื่อมต่อเฉพาะเซิร์ฟเวอร์ที่ไว้ใจได้และเปิด CORS เครื่องมือและผลลัพธ์จะส่งให้โมเดล การเชื่อมต่อมีผลจนกว่าจะโหลดหน้าใหม่</p>

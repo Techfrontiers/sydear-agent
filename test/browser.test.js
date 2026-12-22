@@ -40,7 +40,12 @@ window.fetch = async (url, opts = {}) => {
       }});
       return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
     }
-    const delta = last.role === "tool" ? { content: "mock success" }
+    const system = data.messages[0].content;
+    const delta = last.content?.includes("จำไว้ว่า") ? { content: "จำแล้ว" }
+      : last.content?.includes("ฉันชื่ออะไร")
+        ? { content: system.includes("ไซเดียร์") && system.includes("เวลาไทย")
+            ? "คุณชื่อไซเดียร์ ใช้เวลาไทย" : "ไม่ทราบ" }
+      : last.role === "tool" ? { content: "mock success" }
       : { tool_calls: [{ index: 0, id: "t1", function: { name: "demo___now", arguments: "{}" } }] };
     return new Response("data: " + JSON.stringify({ choices: [{ delta }] }) +
       "\\n\\ndata: [DONE]\\n", { headers: { "Content-Type": "text/event-stream" } });
@@ -144,4 +149,56 @@ test("real browser desktop+mobile, mock gateway/MCP, approve/reject/stop/reload"
       "localStorage.getItem('sydear-agent.gateway-key')"), "mock-key");
     assert.equal(await evaluate("document.body.innerText.includes('mock success')"), false);
   }
+});
+
+test("acceptance: confirmed memory survives reload/new room, deleted memory not attached",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "load");
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('apiKey').value = 'mock-key';
+    document.getElementById('saveKey').click();
+    const persist = document.getElementById('persistHistory');
+    persist.checked = true; persist.onchange();
+    window.__confirmResult = true;
+  })()`);
+  await evaluate(`document.getElementById('input').value =
+      'จำไว้ว่าฉันชื่อไซเดียร์ และใช้เวลาไทยในการทำรายงาน';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('จำแล้ว')`, "memory saved");
+  assert.match(await evaluate("window.__confirmTexts.at(-1)"), /บันทึกความจำนี้ไหม/);
+  // close/reopen (reload) + new room
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('toggleSettings').click();
+    document.getElementById('newSession').click();`);
+  await new Promise(r => setTimeout(r, 500));
+  await evaluate(`document.getElementById('input').value = 'ฉันชื่ออะไร และใช้เวลาโซนไหน';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('คุณชื่อไซเดียร์ ใช้เวลาไทย')`, "recall");
+  // delete memory, new room, must not attach again
+  await evaluate(`document.getElementById('toggleSettings').click();
+    [...document.querySelectorAll('#memoryList button')]
+      .find(b => b.textContent === 'ลบความจำ').click();`);
+  await waitFor(`!document.getElementById('memoryList').innerText.includes('ไซเดียร์')`, "deleted");
+  await evaluate(`document.getElementById('newSession').click();`);
+  await new Promise(r => setTimeout(r, 500));
+  await evaluate(`document.getElementById('input').value = 'ฉันชื่ออะไร และใช้เวลาโซนไหน';
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('ไม่ทราบ')`, "no deleted memory");
+  const lastSystem = await evaluate(
+    "window.__gatewayBodies.at(-1).messages[0].content");
+  assert.doesNotMatch(lastSystem, /ไซเดียร์/);
 });

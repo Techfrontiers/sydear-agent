@@ -986,7 +986,7 @@ test("browser E2E: Core mode syncs chat history & memories across devices after 
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Page.navigate", { url: coreBase });
-  await waitFor("document.body.classList.contains('core-mode')", "core-mode loaded");
+  await waitFor("document.body?.classList?.contains('core-mode')", "core-mode loaded");
   await waitFor("document.getElementById('sessionSyncNote').textContent.includes('ซิงค์ประวัติการสนทนากับเซิร์ฟเวอร์แล้ว')", "initial core sync finished");
 
   // 1. Add a manual memory in Settings (with memory panel open, like a real user)
@@ -1032,4 +1032,142 @@ test("browser E2E: Core mode syncs chat history & memories across devices after 
   assert.ok(await evaluate("document.getElementById('chat').innerText.includes('สวัสดีจากเครื่องที่หนึ่ง')"), "user message restored");
   await waitFor("document.getElementById('memoryList')?.textContent?.includes('ชอบทำงานตอนกลางคืน')", "memory restored from Core");
   await waitFor("document.getElementById('sessions')?.innerText?.includes('สวัสดีจากเครื่องที่หนึ่ง')", "session list restored from Core");
+});
+
+test("browser E2E: Core mode routines create, pause/resume, run-now, view runs, and delete", { skip: !chromeBin }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-routines-"));
+  const gwServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write("data: " + JSON.stringify({
+      choices: [{ delta: { content: "รายงานข่าวเช้าทดสอบสำเร็จ" }, finish_reason: "stop" }],
+    }) + "\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  const gwPort = await new Promise(resolve => gwServer.listen(0, "127.0.0.1", () => resolve(gwServer.address().port)));
+
+  const runtime = await createCoreRuntime({
+    env: {
+      SYDEAR_CORE_AUTH_MODE: "local",
+      SYDEAR_CORE_MASTER_KEY: "44".repeat(32),
+      SYDEAR_GATEWAY_INTERNAL_URL: `http://127.0.0.1:${gwPort}`,
+    },
+    dbPath: join(dir, "core.db"),
+    startRoutines: false,
+    log: { warn() {}, error() {} },
+  });
+  runtime.store.saveSydearKey("local-owner", "sk-syd-browser-routine-mock-key-0001");
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const coreBase = `http://127.0.0.1:${corePort}`;
+
+  const profile = mkdtempSync(join(tmpdir(), "sydear-chrome-routines-"));
+  const chrome = spawn(chromeBin, [
+    "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+
+  t.after(async () => {
+    chrome.kill("SIGKILL");
+    await runtime.close();
+    await new Promise(resolve => gwServer.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let err = "";
+    const timer = setTimeout(() => reject(new Error("chrome timeout: " + err)), 15_000);
+    chrome.stderr.on("data", chunk => {
+      err += chunk;
+      const m = err.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+  });
+  const listUrl = wsUrl.replace(/^ws:/, "http:").replace(/\/devtools\/browser\/.*$/, "/json/list");
+  let pageWs = "";
+  for (let i = 0; i < 50 && !pageWs; i++) {
+    const pages = await (await fetch(listUrl)).json();
+    pageWs = pages.find(x => x.type === "page")?.webSocketDebuggerUrl || "";
+    if (!pageWs) await new Promise(r => setTimeout(r, 50));
+  }
+  assert.ok(pageWs, "page target available");
+  const ws = new WebSocket(pageWs);
+  await new Promise(resolve => ws.addEventListener("open", resolve));
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener("message", ev => {
+    const msg = JSON.parse(ev.data);
+    if (pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async expression => {
+    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + " " + JSON.stringify(r.exceptionDetails.exception));
+    return r.result.value;
+  };
+  const waitFor = async (expr, label, ms = 10_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await evaluate(`Boolean(${expr})`)) return;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    const diag = await evaluate("JSON.stringify({ status: document.getElementById('routineStatus')?.textContent, list: document.getElementById('routineList')?.innerText, swal: document.querySelector('.swal2-popup')?.innerText })");
+    throw new Error("timeout waiting for: " + label + " | diag=" + diag);
+  };
+
+  await send("Page.enable");
+  await send("Runtime.enable");
+  await send("Page.navigate", { url: coreBase });
+  await waitFor("document.body?.classList?.contains('core-mode')", "core-mode loaded");
+
+  // 1. Open Settings -> Routines and create a routine
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('routinesPanel').open = true;
+    document.getElementById('routineName').value = 'สรุปข่าวเช้า';
+    document.getElementById('routinePrompt').value = 'สรุปข่าวเทคโนโลยีวันนี้ 3 ข้อ';
+    document.getElementById('routineScheduleType').value = 'daily';
+    document.getElementById('routineScheduleValue').value = '09:00';
+    document.getElementById('routineDeliverTo').value = 'chat';
+    document.getElementById('saveRoutineBtn').click();
+  })()`);
+  await waitFor("document.getElementById('routineList').innerText.includes('สรุปข่าวเช้า')", "routine created");
+  assert.ok(await evaluate("document.getElementById('routineList').innerText.includes('ทุกวัน เวลา 09:00 น.')"));
+  assert.ok(await evaluate("document.getElementById('routineList').innerText.includes('เปิดใช้งาน')"));
+
+  // 2. Toggle pause -> verify paused badge -> toggle resume
+  await evaluate(`[...document.querySelectorAll('#routineList button')].find(b => b.textContent === 'หยุดชั่วคราว').click()`);
+  await waitFor("document.querySelector('#routineList .routine-badge.paused')?.textContent === 'หยุดชั่วคราว'", "routine paused");
+  await evaluate(`[...document.querySelectorAll('#routineList button')].find(b => b.textContent === 'เปิดใช้งาน').click()`);
+  await waitFor("document.querySelector('#routineList .routine-badge.on')?.textContent === 'เปิดใช้งาน'", "routine resumed");
+
+  // 3. Run immediately -> verify output & view run history in SweetAlert2 modal
+  await evaluate(`[...document.querySelectorAll('#routineList button')].find(b => b.textContent === 'รันทันที').click()`);
+  await waitFor("document.getElementById('routineStatus').textContent.includes('รันงานสำเร็จ')", "manual run finished");
+  assert.equal(runtime.store.listSessions("local-owner").sessions.length, 1, "routine session created");
+
+  await evaluate(`[...document.querySelectorAll('#routineList button')].find(b => b.textContent === 'ประวัติ').click()`);
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('รายงานข่าวเช้าทดสอบสำเร็จ')", "runs modal shown");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.querySelector('.swal2-popup')", "runs modal closed");
+
+  // 4. Delete routine via SweetAlert2 confirmation
+  await evaluate(`[...document.querySelectorAll('#routineList button')].find(b => b.textContent === 'ลบ').click()`);
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('ลบงานตั้งเวลานี้?')", "delete confirm shown");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.getElementById('routineList').innerText.includes('สรุปข่าวเช้า')", "routine deleted");
+  assert.equal(runtime.store.listRoutines("local-owner").length, 0);
 });

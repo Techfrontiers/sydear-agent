@@ -21,8 +21,9 @@ import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from ".
 import { syncMemoriesFromCore, syncSessionsFromCore } from "./core-sync.js";
 import { renderMarkdownInto, copyButton } from "./markdown.js";
 import {
-  approveTool, confirmDialog, confirmWithContent, promptDialog, readAllowAlways, resetAllowAlways,
+  approveTool, confirmDialog, confirmWithContent, infoDialog, promptDialog, readAllowAlways, resetAllowAlways,
 } from "./dialogs.js";
+import { formatScheduleThai } from "./routines.js";
 import {
   MAX_ATTACHMENTS, MAX_IMAGE_DIMENSION, MAX_IMAGE_SOURCE_BYTES, MAX_TEXT_FILE_BYTES, IMAGE_TARGET_CHARS,
   buildUserContent, classifyFile, contentHasImages, contentImages, contentText, decodeTextBytes,
@@ -888,6 +889,9 @@ async function restoreActiveSession() {
         $("memorySyncNote").textContent = "ซิงค์ความจำกับเซิร์ฟเวอร์แล้ว — ข้อมูลชุดเดียวกันพร้อมใช้งานทุกอุปกรณ์";
     } catch { /* fallback to local cache */ }
   }
+  if (coreSyncActive()) {
+    loadRoutines().catch(() => {});
+  }
   if (!persistOn()) return;
   try {
     if (coreSyncActive()) {
@@ -1605,6 +1609,356 @@ attachInput?.addEventListener?.("change", async () => {
   attachInput.value = "";
   await addFiles(files);
 });
+
+// ---------- Scheduled Routines UI ----------
+const routineNameEl = $("routineName");
+const routinePromptEl = $("routinePrompt");
+const routineScheduleTypeEl = $("routineScheduleType");
+const routineScheduleValueEl = $("routineScheduleValue");
+const routineScheduleHintEl = $("routineScheduleHint");
+const routineDeliverToEl = $("routineDeliverTo");
+const saveRoutineBtn = $("saveRoutineBtn");
+const cancelRoutineEditBtn = $("cancelRoutineEditBtn");
+const routineStatusEl = $("routineStatus");
+const routineListEl = $("routineList");
+
+let routineItems = [];
+let editingRoutineId = null;
+
+const ROUTINE_SCHEDULE_HINTS = {
+  interval: {
+    placeholder: "เช่น 15m, 1h, 6h",
+    hint: "ตัวอย่าง: 15m (ทุก 15 นาที), 1h (ทุก 1 ชั่วโมง), 6h (ทุก 6 ชั่วโมง) — ขั้นต่ำ 5 นาที",
+  },
+  daily: {
+    placeholder: "เช่น 09:00 หรือ 21:30",
+    hint: "ระบุเวลาแบบ 24 ชั่วโมง (HH:MM) ตามเวลาประเทศไทย (Asia/Bangkok)",
+  },
+  weekly: {
+    placeholder: "เช่น mon,wed,fri@09:00",
+    hint: "ระบุวันคั่นด้วยจุลภาค (sun,mon,tue,wed,thu,fri,sat หรือ 0-6) ตามด้วย @HH:MM",
+  },
+  cron: {
+    placeholder: "เช่น 0 9 * * 1-5",
+    hint: "รูปแบบ Cron 5 ช่อง: นาที ชั่วโมง วัน เดือน วันในสัปดาห์ (เช่น 0 9 * * 1-5 = จันทร์-ศุกร์ 09:00 น.)",
+  },
+};
+
+function updateRoutineScheduleHint() {
+  if (!routineScheduleTypeEl) return;
+  const spec = ROUTINE_SCHEDULE_HINTS[routineScheduleTypeEl.value] || ROUTINE_SCHEDULE_HINTS.interval;
+  if (routineScheduleValueEl) routineScheduleValueEl.placeholder = spec.placeholder;
+  if (routineScheduleHintEl) routineScheduleHintEl.textContent = spec.hint;
+}
+
+function formatBangkokTime(ms) {
+  if (!ms) return "-";
+  try {
+    return new Intl.DateTimeFormat("th-TH", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(ms)) + " น.";
+  } catch {
+    return new Date(ms).toLocaleString("th-TH");
+  }
+}
+
+function deliverChannelLabel(deliverTo) {
+  if (deliverTo === "telegram") return "Telegram";
+  if (deliverTo === "both") return "หน้าแชท + Telegram";
+  return "หน้าแชท";
+}
+
+function lastStatusLabel(status) {
+  if (status === "ok") return "สำเร็จ";
+  if (status === "error") return "ผิดพลาด";
+  if (status === "running") return "กำลังทำงาน";
+  return "ยังไม่เคยทำงาน";
+}
+
+function setRoutineStatus(text) {
+  if (routineStatusEl) routineStatusEl.textContent = text;
+}
+
+function resetRoutineForm() {
+  editingRoutineId = null;
+  if (routineNameEl) routineNameEl.value = "";
+  if (routinePromptEl) routinePromptEl.value = "";
+  if (routineScheduleTypeEl) routineScheduleTypeEl.value = "interval";
+  if (routineScheduleValueEl) routineScheduleValueEl.value = "";
+  if (routineDeliverToEl) routineDeliverToEl.value = "chat";
+  if (saveRoutineBtn) saveRoutineBtn.textContent = "เพิ่มงานตั้งเวลา";
+  if (cancelRoutineEditBtn) cancelRoutineEditBtn.hidden = true;
+  updateRoutineScheduleHint();
+}
+
+function startEditRoutine(routine) {
+  editingRoutineId = routine.id;
+  if (routineNameEl) routineNameEl.value = routine.name || "";
+  if (routinePromptEl) routinePromptEl.value = routine.prompt || "";
+  if (routineScheduleTypeEl) routineScheduleTypeEl.value = routine.scheduleType || "interval";
+  if (routineScheduleValueEl) routineScheduleValueEl.value = routine.scheduleValue || "";
+  if (routineDeliverToEl) routineDeliverToEl.value = routine.deliverTo || "chat";
+  if (saveRoutineBtn) saveRoutineBtn.textContent = "บันทึกการแก้ไข";
+  if (cancelRoutineEditBtn) cancelRoutineEditBtn.hidden = false;
+  updateRoutineScheduleHint();
+  setRoutineStatus("กำลังแก้ไขงาน: " + routine.name);
+  routineNameEl?.focus?.();
+}
+
+async function showRoutineRunsDialog(routine) {
+  try {
+    setRoutineStatus("กำลังโหลดประวัติการทำงาน...");
+    const data = await coreClient.listRoutineRuns(routine.id);
+    const runs = Array.isArray(data?.runs) ? data.runs : [];
+    setRoutineStatus("โหลดประวัติการทำงานแล้ว (" + runs.length + " รายการ)");
+
+    const wrap = document.createElement("div");
+    wrap.className = "routine-runs-wrap";
+    if (!runs.length) {
+      const empty = document.createElement("p");
+      empty.textContent = "ยังไม่มีประวัติการทำงานสำหรับงานตั้งเวลานี้";
+      wrap.appendChild(empty);
+    } else {
+      for (const run of runs) {
+        const card = document.createElement("div");
+        card.className = "routine-run-card";
+        const head = document.createElement("div");
+        head.className = "routine-run-head";
+        const timeEl = document.createElement("span");
+        timeEl.textContent = formatBangkokTime(run.startedAt);
+        const stEl = document.createElement("span");
+        stEl.textContent = run.status === "ok" ? "สำเร็จ" : "ผิดพลาด";
+        stEl.style.color = run.status === "ok" ? "#047857" : "#B91C1C";
+        head.append(timeEl, stEl);
+
+        const ch = document.createElement("div");
+        const sent = [];
+        if (run.deliveredChat) sent.push("หน้าแชท");
+        if (run.deliveredTelegram) sent.push("Telegram");
+        ch.textContent = "ส่งผลลัพธ์: " + (sent.length ? sent.join(", ") : "ไม่ได้ส่ง");
+        ch.style.color = "#6B7280";
+
+        card.append(head, ch);
+        if (run.errorText) {
+          const errEl = document.createElement("div");
+          errEl.textContent = "หมายเหตุ: " + run.errorText;
+          errEl.style.color = "#B91C1C";
+          card.appendChild(errEl);
+        }
+        if (run.outputText) {
+          const outEl = document.createElement("div");
+          outEl.className = "routine-run-output";
+          outEl.textContent = run.outputText;
+          card.appendChild(outEl);
+        }
+        wrap.appendChild(card);
+      }
+    }
+    await infoDialog({
+      title: "ประวัติการทำงาน: " + routine.name,
+      html: wrap,
+      confirmText: "ปิด",
+    });
+  } catch (err) {
+    setRoutineStatus(err?.message || "โหลดประวัติการทำงานไม่สำเร็จ");
+  }
+}
+
+function renderRoutines() {
+  if (!routineListEl) return;
+  routineListEl.textContent = "";
+  if (!routineItems.length) {
+    const p = document.createElement("p");
+    p.className = "routine-hint";
+    p.textContent = "ยังไม่มีงานตั้งเวลา กรุณากรอกข้อมูลด้านบนเพื่อสร้างงานอัตโนมัติรายการแรก";
+    routineListEl.appendChild(p);
+    return;
+  }
+  for (const routine of routineItems) {
+    const card = document.createElement("div");
+    card.className = "routine-item";
+    card.dataset.routineId = routine.id;
+
+    const head = document.createElement("div");
+    head.className = "routine-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "routine-name";
+    nameEl.textContent = routine.name;
+
+    const badges = document.createElement("div");
+    badges.className = "routine-badges";
+    const stateBadge = document.createElement("span");
+    stateBadge.className = "routine-badge " + (routine.enabled ? "on" : "paused");
+    stateBadge.textContent = routine.enabled ? "เปิดใช้งาน" : "หยุดชั่วคราว";
+    const chBadge = document.createElement("span");
+    chBadge.className = "routine-badge";
+    chBadge.textContent = deliverChannelLabel(routine.deliverTo);
+    badges.append(stateBadge, chBadge);
+    if (routine.lastStatus === "error") {
+      const errBadge = document.createElement("span");
+      errBadge.className = "routine-badge err";
+      errBadge.textContent = "ครั้งล่าสุดผิดพลาด";
+      badges.appendChild(errBadge);
+    }
+    head.append(nameEl, badges);
+
+    const promptPrev = document.createElement("div");
+    promptPrev.className = "routine-prompt-preview";
+    promptPrev.textContent = routine.prompt;
+
+    const meta = document.createElement("div");
+    meta.className = "routine-meta";
+    const schedLine = document.createElement("span");
+    schedLine.textContent = "ตารางเวลา: " + formatScheduleThai(routine) + " (" + (routine.timezone || "Asia/Bangkok") + ")";
+    const nextLine = document.createElement("span");
+    nextLine.textContent = "ทำงานครั้งถัดไป: " + (routine.enabled ? formatBangkokTime(routine.nextRunAt) : "หยุดชั่วคราว");
+    const lastLine = document.createElement("span");
+    lastLine.textContent = "ครั้งล่าสุด: " + lastStatusLabel(routine.lastStatus) +
+      (routine.lastRunAt ? " (" + formatBangkokTime(routine.lastRunAt) + ")" : "") +
+      (routine.lastError ? " — " + routine.lastError : "");
+    meta.append(schedLine, nextLine, lastLine);
+
+    const actions = document.createElement("div");
+    actions.className = "routine-actions";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "ghost";
+    toggleBtn.textContent = routine.enabled ? "หยุดชั่วคราว" : "เปิดใช้งาน";
+    toggleBtn.addEventListener("click", async () => {
+      toggleBtn.disabled = true;
+      try {
+        await coreClient.updateRoutine(routine.id, { enabled: !routine.enabled });
+        setRoutineStatus(routine.enabled ? "หยุดงานตั้งเวลาชั่วคราวแล้ว" : "เปิดใช้งานงานตั้งเวลาแล้ว");
+        await loadRoutines();
+      } catch (err) {
+        setRoutineStatus(err?.message || "เปลี่ยนสถานะงานไม่สำเร็จ");
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.textContent = "รันทันที";
+    runBtn.addEventListener("click", async () => {
+      runBtn.disabled = true;
+      setRoutineStatus("กำลังรันงาน: " + routine.name + " ...");
+      try {
+        const res = await coreClient.runRoutine(routine.id);
+        await loadRoutines();
+        if (res?.run?.deliveredChat && coreSyncActive()) {
+          try {
+            await syncSessionsFromCore({
+              client: coreClient, sessions, store,
+              owner: "web-user", channel: "web",
+              storage: localStorage, activeKey, NEW_CHAT,
+            });
+            renderSessions();
+          } catch { /* ignore */ }
+        }
+        setRoutineStatus(res?.run?.status === "ok"
+          ? "รันงานสำเร็จ: " + routine.name
+          : "รันงานไม่สำเร็จ: " + (res?.run?.errorText || "เกิดข้อผิดพลาด"));
+      } catch (err) {
+        setRoutineStatus(err?.message || "สั่งรันงานไม่สำเร็จ");
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    const runsBtn = document.createElement("button");
+    runsBtn.type = "button";
+    runsBtn.className = "ghost";
+    runsBtn.textContent = "ประวัติ";
+    runsBtn.addEventListener("click", () => showRoutineRunsDialog(routine));
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "ghost";
+    editBtn.textContent = "แก้ไข";
+    editBtn.addEventListener("click", () => startEditRoutine(routine));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ghost";
+    delBtn.textContent = "ลบ";
+    delBtn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "ลบงานตั้งเวลานี้?",
+        text: "งานตั้งเวลา \"" + routine.name + "\" และประวัติการทำงานจะถูกลบอย่างถาวร",
+        icon: "warning",
+        confirmText: "ลบงาน",
+        cancelText: "ยกเลิก",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await coreClient.deleteRoutine(routine.id);
+        if (editingRoutineId === routine.id) resetRoutineForm();
+        setRoutineStatus("ลบงานตั้งเวลาเรียบร้อยแล้ว");
+        await loadRoutines();
+      } catch (err) {
+        setRoutineStatus(err?.message || "ลบงานตั้งเวลาไม่สำเร็จ");
+      }
+    });
+
+    actions.append(toggleBtn, runBtn, runsBtn, editBtn, delBtn);
+    card.append(head, promptPrev, meta, actions);
+    routineListEl.appendChild(card);
+  }
+}
+
+async function loadRoutines() {
+  if (!coreSyncActive()) return;
+  try {
+    const data = await coreClient.listRoutines();
+    routineItems = Array.isArray(data?.routines) ? data.routines : [];
+    renderRoutines();
+  } catch (err) {
+    setRoutineStatus(err?.message || "โหลดรายการงานตั้งเวลาไม่สำเร็จ");
+  }
+}
+
+routineScheduleTypeEl?.addEventListener?.("change", updateRoutineScheduleHint);
+cancelRoutineEditBtn?.addEventListener?.("click", () => {
+  resetRoutineForm();
+  setRoutineStatus("ยกเลิกการแก้ไขแล้ว");
+});
+saveRoutineBtn?.addEventListener?.("click", async () => {
+  if (!coreSyncActive()) return;
+  const payload = {
+    name: routineNameEl?.value?.trim() || "",
+    prompt: routinePromptEl?.value?.trim() || "",
+    scheduleType: routineScheduleTypeEl?.value || "interval",
+    scheduleValue: routineScheduleValueEl?.value?.trim() || "",
+    timezone: "Asia/Bangkok",
+    deliverTo: routineDeliverToEl?.value || "chat",
+  };
+  saveRoutineBtn.disabled = true;
+  try {
+    if (editingRoutineId) {
+      await coreClient.updateRoutine(editingRoutineId, payload);
+      setRoutineStatus("บันทึกการแก้ไขงานตั้งเวลาเรียบร้อยแล้ว");
+    } else {
+      await coreClient.createRoutine(payload);
+      setRoutineStatus("เพิ่มงานตั้งเวลาเรียบร้อยแล้ว");
+    }
+    resetRoutineForm();
+    await loadRoutines();
+  } catch (err) {
+    setRoutineStatus(err?.message || "บันทึกงานตั้งเวลาไม่สำเร็จ");
+  } finally {
+    saveRoutineBtn.disabled = false;
+  }
+});
+updateRoutineScheduleHint();
 
 // ---------- Mobile keyboard: keep header + composer inside the visible area ----------
 // Android Chrome resizes the layout via interactive-widget=resizes-content.

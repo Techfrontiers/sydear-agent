@@ -177,3 +177,22 @@ export async function approveTool(name, descriptor, { storage } = {}) {
   if (result?.isDenied) { addAllowAlways(scope, storage); return true; }
   return result?.isConfirmed === true;
 }
+
+// Informational modal dialog (accepts plain text or a safe DOM element in `html`).
+export async function infoDialog({
+  title, text = "", html = null, icon = undefined, confirmText = "ปิด",
+} = {}) {
+  const lib = swal();
+  if (!lib) {
+    globalThis.alert?.([title, text || html?.textContent || ""].filter(Boolean).join("\n"));
+    return;
+  }
+  await lib.fire({
+    ...BASE,
+    ...(icon ? { icon } : {}),
+    title,
+    ...(html ? { html } : { text }),
+    showCancelButton: false,
+    confirmButtonText: confirmText,
+  });
+}

@@ -14,6 +14,10 @@ import {
 import {
   DEFAULT_LLM_TIMEOUT_MS, DEFAULT_TOOL_TIMEOUT_MS, DEFAULT_TURN_TIMEOUT_MS, boundTimeout,
 } from "./timeouts.js";
+import {
+  DEFAULT_ROUTINE_TIMEZONE, DELIVER_TARGETS, MAX_ROUTINES_PER_USER, MAX_ROUTINE_RUNS,
+  SCHEDULE_TYPES, computeNextRunAt, validateTimezone,
+} from "./routines.js";
 
 const SECRET_FIELDS = ["sydearApiKey", "instaboxApiKey", "telegramBotToken"];
 
@@ -261,7 +265,44 @@ export function createCoreStore({
       PRIMARY KEY (user_id, id)
     );
     CREATE INDEX IF NOT EXISTS idx_user_memories_created
-      ON user_memories(user_id, created_at ASC);`);
+      ON user_memories(user_id, created_at ASC);
+    CREATE TABLE IF NOT EXISTS user_routines (
+      id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      schedule_type TEXT NOT NULL,
+      schedule_value TEXT NOT NULL,
+      timezone TEXT NOT NULL DEFAULT 'Asia/Bangkok',
+      deliver_to TEXT NOT NULL DEFAULT 'chat',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      next_run_at INTEGER,
+      last_run_at INTEGER,
+      last_status TEXT,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_routines_user
+      ON user_routines(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_routines_due
+      ON user_routines(enabled, next_run_at ASC);
+    CREATE TABLE IF NOT EXISTS routine_runs (
+      id TEXT NOT NULL,
+      routine_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      output_text TEXT NOT NULL DEFAULT '',
+      delivered_chat INTEGER NOT NULL DEFAULT 0,
+      delivered_telegram INTEGER NOT NULL DEFAULT 0,
+      error_text TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_routine_runs_lookup
+      ON routine_runs(user_id, routine_id, started_at DESC);`);
 
   const selectStmt = db.prepare("SELECT * FROM user_settings WHERE user_id = ?");
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
@@ -341,6 +382,136 @@ export function createCoreStore({
   const clearMemoriesStmt = db.prepare(
     "DELETE FROM user_memories WHERE user_id = ?",
   );
+
+  // Routine statements (strictly scoped by user_id)
+  const listRoutinesStmt = db.prepare(
+    "SELECT * FROM user_routines WHERE user_id = ? ORDER BY created_at DESC, id ASC",
+  );
+  const countRoutinesStmt = db.prepare(
+    "SELECT COUNT(*) AS count FROM user_routines WHERE user_id = ?",
+  );
+  const getRoutineStmt = db.prepare(
+    "SELECT * FROM user_routines WHERE user_id = ? AND id = ?",
+  );
+  const insertRoutineStmt = db.prepare(`INSERT INTO user_routines (
+      id, user_id, name, prompt, schedule_type, schedule_value, timezone, deliver_to,
+      enabled, next_run_at, last_run_at, last_status, last_error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const updateRoutineStmt = db.prepare(`UPDATE user_routines SET
+      name = ?, prompt = ?, schedule_type = ?, schedule_value = ?, timezone = ?,
+      deliver_to = ?, enabled = ?, next_run_at = ?, updated_at = ?
+    WHERE user_id = ? AND id = ?`);
+  const markRoutineRunningStmt = db.prepare(`UPDATE user_routines SET
+      last_status = 'running', updated_at = ?
+    WHERE user_id = ? AND id = ?`);
+  const updateRoutineAfterRunStmt = db.prepare(`UPDATE user_routines SET
+      last_run_at = ?, last_status = ?, last_error = ?, next_run_at = ?, updated_at = ?
+    WHERE user_id = ? AND id = ?`);
+  const deleteRoutineStmt = db.prepare(
+    "DELETE FROM user_routines WHERE user_id = ? AND id = ?",
+  );
+  const listDueRoutinesStmt = db.prepare(
+    "SELECT * FROM user_routines WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC",
+  );
+  const insertRoutineRunStmt = db.prepare(`INSERT INTO routine_runs (
+      id, routine_id, user_id, started_at, finished_at, status,
+      output_text, delivered_chat, delivered_telegram, error_text
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const listRoutineRunsStmt = db.prepare(
+    "SELECT * FROM routine_runs WHERE user_id = ? AND routine_id = ? ORDER BY started_at DESC, id DESC LIMIT ?",
+  );
+  const getRoutineRunStmt = db.prepare(
+    "SELECT * FROM routine_runs WHERE user_id = ? AND id = ?",
+  );
+  const deleteRoutineRunsStmt = db.prepare(
+    "DELETE FROM routine_runs WHERE user_id = ? AND routine_id = ?",
+  );
+  const pruneRoutineRunsStmt = db.prepare(`DELETE FROM routine_runs
+    WHERE user_id = ? AND routine_id = ? AND id NOT IN (
+      SELECT id FROM routine_runs
+      WHERE user_id = ? AND routine_id = ?
+      ORDER BY started_at DESC, id DESC
+      LIMIT ?
+    )`);
+
+  function rowToRoutine(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      userId: row.user_id,
+      name: row.name,
+      prompt: row.prompt,
+      scheduleType: row.schedule_type,
+      scheduleValue: row.schedule_value,
+      timezone: row.timezone || DEFAULT_ROUTINE_TIMEZONE,
+      deliverTo: row.deliver_to || "chat",
+      enabled: Boolean(row.enabled),
+      nextRunAt: row.next_run_at == null ? null : Number(row.next_run_at),
+      lastRunAt: row.last_run_at == null ? null : Number(row.last_run_at),
+      lastStatus: row.last_status || null,
+      lastError: row.last_error || null,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  function rowToRoutineRun(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      routineId: row.routine_id,
+      userId: row.user_id,
+      startedAt: Number(row.started_at),
+      finishedAt: Number(row.finished_at),
+      status: row.status,
+      outputText: row.output_text || "",
+      deliveredChat: Boolean(row.delivered_chat),
+      deliveredTelegram: Boolean(row.delivered_telegram),
+      errorText: row.error_text || "",
+    };
+  }
+
+  function normalizeRoutineFields(input, existing = null) {
+    const name = input.name === undefined
+      ? (existing?.name || "")
+      : String(input.name || "").trim();
+    if (!name) throw httpError(400, "กรุณาระบุชื่องานตั้งเวลา");
+    if (name.length > 120) throw httpError(400, "ชื่องานตั้งเวลาต้องไม่เกิน 120 ตัวอักษร");
+
+    const prompt = input.prompt === undefined
+      ? (existing?.prompt || "")
+      : String(input.prompt || "").trim();
+    if (!prompt) throw httpError(400, "กรุณาระบุคำสั่งที่ต้องการให้ทำงาน");
+    if (prompt.length > 4000) throw httpError(400, "คำสั่งต้องไม่เกิน 4,000 ตัวอักษร");
+
+    const rawType = input.scheduleType ?? input.schedule_type ?? existing?.schedule_type;
+    const scheduleType = String(rawType || "").trim().toLowerCase();
+    if (!SCHEDULE_TYPES.includes(scheduleType)) {
+      throw httpError(400, "รูปแบบตารางเวลาไม่ถูกต้อง");
+    }
+
+    const rawVal = input.scheduleValue ?? input.schedule_value ?? existing?.schedule_value;
+    const scheduleValue = String(rawVal || "").trim();
+    if (!scheduleValue || scheduleValue.length > 120) {
+      throw httpError(400, "กรุณาระบุค่าเวลาให้ถูกต้อง");
+    }
+
+    const timezone = validateTimezone(
+      input.timezone === undefined ? (existing?.timezone || DEFAULT_ROUTINE_TIMEZONE) : input.timezone,
+    );
+
+    const rawDeliver = input.deliverTo ?? input.deliver_to ?? existing?.deliver_to ?? "chat";
+    const deliverTo = String(rawDeliver || "chat").trim().toLowerCase();
+    if (!DELIVER_TARGETS.includes(deliverTo)) {
+      throw httpError(400, "ช่องทางการส่งผลลัพธ์ไม่ถูกต้อง");
+    }
+
+    const enabled = input.enabled === undefined
+      ? (existing ? Boolean(existing.enabled) : true)
+      : Boolean(input.enabled);
+
+    return { name, prompt, scheduleType, scheduleValue, timezone, deliverTo, enabled };
+  }
 
   function readRow(userId) {
     return selectStmt.get(asUserId(userId)) || null;
@@ -608,6 +779,120 @@ export function createCoreStore({
       const uid = asUserId(userId);
       const info = clearMemoriesStmt.run(uid);
       return { deleted: info.changes };
+    },
+
+    // ---------- Routines (multi-tenant per user_id) ----------
+    listRoutines(userId) {
+      const uid = asUserId(userId);
+      return listRoutinesStmt.all(uid).map(rowToRoutine);
+    },
+    getRoutine(userId, routineId) {
+      const uid = asUserId(userId);
+      const rid = asRecordId(routineId, "routine");
+      return rowToRoutine(getRoutineStmt.get(uid, rid));
+    },
+    createRoutine(userId, input = {}, { now = Date.now() } = {}) {
+      const uid = asUserId(userId);
+      const countRow = countRoutinesStmt.get(uid);
+      if ((countRow?.count || 0) >= MAX_ROUTINES_PER_USER) {
+        throw httpError(400, `สร้างงานตั้งเวลาได้สูงสุด ${MAX_ROUTINES_PER_USER} รายการ`);
+      }
+      const fields = normalizeRoutineFields(input);
+      // Always validate schedule even if created disabled
+      const computedNext = computeNextRunAt(fields, now);
+      const nextRunAt = fields.enabled ? computedNext : null;
+      const rid = randomUUID();
+      insertRoutineStmt.run(
+        rid, uid, fields.name, fields.prompt, fields.scheduleType, fields.scheduleValue,
+        fields.timezone, fields.deliverTo, fields.enabled ? 1 : 0, nextRunAt,
+        null, null, null, now, now,
+      );
+      return { routine: rowToRoutine(getRoutineStmt.get(uid, rid)) };
+    },
+    updateRoutine(userId, routineId, input = {}, { now = Date.now() } = {}) {
+      const uid = asUserId(userId);
+      const rid = asRecordId(routineId, "routine");
+      const existing = getRoutineStmt.get(uid, rid);
+      if (!existing) throw httpError(404, "ไม่พบงานตั้งเวลา");
+
+      const fields = normalizeRoutineFields(input, existing);
+      const scheduleChanged =
+        fields.scheduleType !== existing.schedule_type ||
+        fields.scheduleValue !== existing.schedule_value ||
+        fields.timezone !== existing.timezone;
+      const enabledChanged = fields.enabled !== Boolean(existing.enabled);
+
+      // Always validate schedule expression
+      const computedNext = computeNextRunAt(fields, now);
+      let nextRunAt = existing.next_run_at == null ? null : Number(existing.next_run_at);
+      if (!fields.enabled) {
+        nextRunAt = null;
+      } else if (scheduleChanged || enabledChanged || nextRunAt == null) {
+        nextRunAt = computedNext;
+      }
+
+      updateRoutineStmt.run(
+        fields.name, fields.prompt, fields.scheduleType, fields.scheduleValue,
+        fields.timezone, fields.deliverTo, fields.enabled ? 1 : 0, nextRunAt,
+        now, uid, rid,
+      );
+      return { routine: rowToRoutine(getRoutineStmt.get(uid, rid)) };
+    },
+    deleteRoutine(userId, routineId) {
+      const uid = asUserId(userId);
+      const rid = asRecordId(routineId, "routine");
+      deleteRoutineRunsStmt.run(uid, rid);
+      const info = deleteRoutineStmt.run(uid, rid);
+      return { deleted: info.changes > 0 };
+    },
+    listDueRoutines(nowMs = Date.now()) {
+      return listDueRoutinesStmt.all(Number(nowMs)).map(rowToRoutine);
+    },
+    markRoutineRunning(userId, routineId, nowMs = Date.now()) {
+      const uid = asUserId(userId);
+      const rid = asRecordId(routineId, "routine");
+      markRoutineRunningStmt.run(Number(nowMs), uid, rid);
+    },
+    recordRoutineRun(userId, routineId, {
+      startedAt,
+      finishedAt = Date.now(),
+      status = "ok",
+      outputText = "",
+      deliveredChat = false,
+      deliveredTelegram = false,
+      errorText = "",
+      nextRunAt = null,
+    } = {}) {
+      const uid = asUserId(userId);
+      const rid = asRecordId(routineId, "routine");
+      const existing = getRoutineStmt.get(uid, rid);
+      if (!existing) throw httpError(404, "ไม่พบงานตั้งเวลา");
+      const runId = randomUUID();
+      const sAt = Number(startedAt || finishedAt);
+      const fAt = Number(finishedAt);
+      const cleanOutput = String(outputText || "").slice(0, 16_000);
+      const cleanError = String(errorText || "").slice(0, 1000);
+      insertRoutineRunStmt.run(
+        runId, rid, uid, sAt, fAt, status === "error" ? "error" : "ok",
+        cleanOutput, deliveredChat ? 1 : 0, deliveredTelegram ? 1 : 0, cleanError,
+      );
+      pruneRoutineRunsStmt.run(uid, rid, uid, rid, MAX_ROUTINE_RUNS);
+      updateRoutineAfterRunStmt.run(
+        fAt, status === "error" ? "error" : "ok", cleanError || null,
+        nextRunAt == null ? null : Number(nextRunAt), fAt, uid, rid,
+      );
+      return {
+        routine: rowToRoutine(getRoutineStmt.get(uid, rid)),
+        run: rowToRoutineRun(getRoutineRunStmt.get(uid, runId)),
+      };
+    },
+    listRoutineRuns(userId, routineId, { limit = MAX_ROUTINE_RUNS } = {}) {
+      const uid = asUserId(userId);
+      const rid = asRecordId(routineId, "routine");
+      const existing = getRoutineStmt.get(uid, rid);
+      if (!existing) throw httpError(404, "ไม่พบงานตั้งเวลา");
+      const cap = Math.max(1, Math.min(MAX_ROUTINE_RUNS, Number(limit) || MAX_ROUTINE_RUNS));
+      return listRoutineRunsStmt.all(uid, rid, cap).map(rowToRoutineRun);
     },
 
     close() {

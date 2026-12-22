@@ -61,8 +61,12 @@ async function readBody(req, limit = 1_000_000) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function readJson(req) {
-  const raw = await readBody(req);
+// Chat requests may carry compressed image attachments (base64), so the chat
+// proxy accepts up to 8 MB (nginx in front allows 10 MB).
+export const CHAT_BODY_LIMIT = 8_000_000;
+
+async function readJson(req, limit) {
+  const raw = await readBody(req, limit);
   if (!raw) return {};
   try { return JSON.parse(raw); }
   catch {
@@ -330,7 +334,7 @@ export async function createCoreRuntime({
         const priv = store.getPrivate(userId);
         if (!priv.sydearApiKey)
           return sendJson(res, 400, { error: "ยังไม่ได้ตั้งคีย์ SYDEAR Gateway" });
-        const body = await readJson(req);
+        const body = await readJson(req, CHAT_BODY_LIMIT);
         const extras = extrasFor(priv);
         let upstream;
         const timeout = AbortSignal.timeout(priv.llmTimeoutMs || 90_000);

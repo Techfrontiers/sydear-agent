@@ -40,3 +40,19 @@
 3. ลำดับ Master Plan: persistent sessions, skill registry, MCP stdio
    หรือล็อกอินบัญชี SYDEAR ก่อน
 4. เกณฑ์ยืนยัน tool calling รายโมเดลกับ gateway จริงโดยไม่เผาเครดิตเกินจำเป็น
+
+## Stage 1.1 → Stage 2 (รายงานส่งมังคุด)
+
+- Stage 1.1 ปิด P1 MCP approval target, P2 Docker smoke, P2 static allowlist
+  และทดสอบเบราว์เซอร์จริง 1280/360px ด้วย mock (PR #2)
+- Stage 2.1 Storage Layer: interface กลาง, in-memory/IndexedDB/SQLite,
+  migration รุ่น 2, แยก owner, ปฏิเสธฟิลด์ลับ (PR #3)
+- Stage 2.2 Persistent Sessions: ห้องสนทนา opt-in, กันเทิร์นซ้ำ,
+  Telegram persistence + offset ข้าม restart (PR #4)
+- Stage 2.3 Long-term Memory: ยืนยันก่อนบันทึกเท่านั้น, relevance injection,
+  แสดงความจำที่จะส่ง, migration ความจำเดิม (PR #5)
+- Acceptance ผ่านใน Chromium + IndexedDB จริง (mock Gateway):
+  จำชื่อ/เวลาไทย → reload → ห้องใหม่ → ตอบถูก; ลบแล้วไม่แนบอีก
+- ไม่ merge main, ไม่ deploy production, ไม่ใช้เครดิตจริง, ไม่เลือก LICENSE
+- ข้อเสนอ Stage 3 ตาม Master Plan v0.4: ตารางทดสอบโมเดล 9 ตัว
+  (แชท/สตรีม/เครื่องมือ), permission + budget policy, BYOK provider selection

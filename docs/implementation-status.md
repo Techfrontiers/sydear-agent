@@ -58,3 +58,13 @@
   รายการห้อง เปิดห้องเดิม เปลี่ยนชื่อ ลบ ค้นหาได้ในตั้งค่า
 - Telegram: opt-in ด้วย `SYDEAR_PERSIST_HISTORY=1` + `SYDEAR_DB_PATH` (SQLite)
   คงประวัติและ offset ข้าม restart, `/reset` ลบห้องเดิมจริง
+
+## Stage 2.3 — Long-term Memory (branch `stage-2/long-term-memory`)
+
+- `src/memory.js` MemoryManager: เพิ่ม/แก้ไข/ลบ/ค้นหา/เปิด-ปิดรายรายการ/scope
+  บันทึกได้เฉพาะเมื่อผู้ใช้ยืนยัน (`confirmed`) ไม่มี autonomous memory writing
+- Context injection เฉพาะความจำที่เปิดใช้และเกี่ยวข้องกับคำถาม
+  หน้าเว็บแสดง "ความจำที่จะส่งให้โมเดล" ก่อนส่งทุกครั้ง
+- แชทพูด "จำไว้ว่า ..." ระบบถามยืนยันก่อนบันทึกเสมอ ปฏิเสธแล้วไม่บันทึก
+- ย้ายความจำเดิม (localStorage) เข้ารายการได้แบบยืนยันก่อน ลบต้นฉบับหลังย้ายสำเร็จ
+- ความจำแยกตาม owner และ storage layer ปฏิเสธฟิลด์ลับ คีย์ไม่อยู่ในความจำ/log

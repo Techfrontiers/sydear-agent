@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SYDEAR Agent</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#7c5cfc">
+<style>
+  :root{
+    --bg:#f7f5ff; --surface:#ffffff; --surface-soft:#efeaff;
+    --text:#241b3a; --muted:#6f6590; --border:#e3dcff;
+    --accent:#7c5cfc; --accent-soft:#b79cff; --on-accent:#ffffff;
+    --user-bg:#7c5cfc; --user-text:#ffffff;
+    --radius:18px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,sans-serif;background:var(--bg);color:var(--text);
+       display:flex;flex-direction:column;height:100dvh}
+  header{display:flex;align-items:center;gap:12px;padding:14px 18px;background:var(--surface);
+         border-bottom:1px solid var(--border)}
+  header .logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent-soft));
+               color:var(--on-accent);display:grid;place-items:center;font-weight:800}
+  header h1{font-size:18px;margin:0}
+  header p{margin:0;font-size:12px;color:var(--muted)}
+  header .spacer{flex:1}
+  select,input[type=password],input[type=text]{padding:9px 12px;border:1px solid var(--border);
+    border-radius:12px;background:var(--surface);color:var(--text);font-size:14px}
+  button{padding:9px 16px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);
+         font-size:14px;font-weight:600;cursor:pointer}
+  button.ghost{background:var(--surface-soft);color:var(--text)}
+  button:disabled{opacity:.5;cursor:default}
+  #settings{display:none;gap:10px;flex-wrap:wrap;align-items:center;padding:12px 18px;
+            background:var(--surface-soft);border-bottom:1px solid var(--border);font-size:13px}
+  #settings.open{display:flex}
+  #settings label{color:var(--muted)}
+  #settings input{flex:1;min-width:220px}
+  #chat{flex:1;overflow-y:auto;padding:20px 16px;display:flex;flex-direction:column;gap:14px;
+        max-width:860px;width:100%;margin:0 auto}
+  .msg{max-width:82%;padding:12px 16px;border-radius:var(--radius);line-height:1.65;
+       white-space:pre-wrap;word-break:break-word;font-size:15px}
+  .msg.user{align-self:flex-end;background:var(--user-bg);color:var(--user-text);
+            border-bottom-right-radius:6px}
+  .msg.assistant{align-self:flex-start;background:var(--surface);border:1px solid var(--border);
+                 border-bottom-left-radius:6px}
+  .msg.error{align-self:center;background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;font-size:14px}
+  .msg .meta{display:block;margin-top:8px;font-size:11px;color:var(--muted)}
+  .empty{margin:auto;text-align:center;color:var(--muted);max-width:420px;line-height:1.7}
+  .empty strong{color:var(--text);font-size:20px;display:block;margin-bottom:6px}
+  form{display:flex;gap:10px;padding:14px 16px;background:var(--surface);
+       border-top:1px solid var(--border);max-width:860px;width:100%;margin:0 auto}
+  form textarea{flex:1;resize:none;padding:12px 14px;border:1px solid var(--border);
+                border-radius:14px;font:inherit;font-size:15px;max-height:140px}
+  form textarea:focus{outline:2px solid var(--accent-soft)}
+  @media (max-width:640px){ .msg{max-width:92%} header p{display:none} }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">S</div>
+  <div>
+    <h1>SYDEAR Agent</h1>
+    <p>เอเจนต์ของคุณ ใช้เครดิต SYDEAR Gateway</p>
+  </div>
+  <div class="spacer"></div>
+  <select id="model" aria-label="เลือกโมเดล"></select>
+  <button class="ghost" id="toggleSettings" type="button">ตั้งค่า</button>
+</header>
+
+<section id="settings">
+  <label for="apiKey">SYDEAR Gateway API key</label>
+  <input id="apiKey" type="password" placeholder="วางคีย์ของคุณที่นี่ เก็บในเบราว์เซอร์เครื่องนี้เท่านั้น"
+         autocomplete="off">
+  <button id="saveKey" type="button">บันทึกคีย์</button>
+  <span id="keyState"></span>
+</section>
+
+<main id="chat">
+  <div class="empty" id="empty">
+    <strong>สวัสดี ฉันคือ SYDEAR Agent</strong>
+    ใส่คีย์ SYDEAR Gateway ในตั้งค่า เลือกโมเดล แล้วสั่งงานได้เลย
+    เร็วๆ นี้จะต่อสกิลและเครื่องมือ MCP เพิ่มได้
+  </div>
+</main>
+
+<form id="composer">
+  <textarea id="input" rows="1" placeholder="พิมพ์ข้อความสั่งงาน… (Enter ส่ง, Shift+Enter ขึ้นบรรทัด)"></textarea>
+  <button id="send" type="submit">ส่ง</button>
+</form>
+
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

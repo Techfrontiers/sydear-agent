@@ -5,142 +5,437 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SYDEAR Agent</title>
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#7c5cfc">
+<meta name="theme-color" content="#7c3aed">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Kanit:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root{
-    --bg:#f7f5ff; --surface:#ffffff; --surface-soft:#efeaff;
-    --text:#241b3a; --muted:#6f6590; --border:#e3dcff;
-    --accent:#7c5cfc; --accent-soft:#b79cff; --on-accent:#ffffff;
-    --user-bg:#7c5cfc; --user-text:#ffffff;
+    --bg:#F7F6FB; --surface:#ffffff; --surface-soft:#F3EEFF; --lavender:#EDE9FE;
+    --text:#18181B; --muted:#6B7280; --border:#EAE7F5; --hairline:rgba(109,40,217,0.10);
+    --accent:#7C3AED; --accent-2:#6D28D9; --accent-3:#5B21B6; --accent-soft:#A78BFA;
+    --on-accent:#ffffff; --success:#059669; --success-soft:#ECFDF5; --danger:#BE123C; --danger-soft:#FFF1F2;
     --radius:18px;
+    --shadow-sm:0 1px 2px rgba(24,24,27,.04), 0 4px 14px rgba(109,40,217,.05);
+    --shadow-md:0 2px 6px rgba(24,24,27,.05), 0 14px 36px rgba(109,40,217,.10);
+    --shadow-purple:0 6px 18px rgba(109,40,217,.28);
+    --font:"Inter","Noto Sans Thai","Kanit",system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;
+    --mono:"JetBrains Mono","SF Mono",Menlo,Consolas,"Noto Sans Thai",monospace;
+    --grad:linear-gradient(135deg,#7C3AED 0%,#6D28D9 100%);
   }
   *{box-sizing:border-box}
-  body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,sans-serif;background:var(--bg);color:var(--text);
-       display:flex;flex-direction:column;height:100dvh}
-  header{display:flex;align-items:center;gap:12px;padding:14px 18px;background:var(--surface);
-         border-bottom:1px solid var(--border)}
-  header .logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent-soft));
-               color:var(--on-accent);display:grid;place-items:center;font-weight:800}
-  header h1{font-size:18px;margin:0}
-  header p{margin:0;font-size:12px;color:var(--muted)}
-  header .spacer{flex:1}
-  select,input[type=password],input[type=text]{padding:9px 12px;border:1px solid var(--border);
-    border-radius:12px;background:var(--surface);color:var(--text);font-size:14px}
-  button{padding:9px 16px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);
-         font-size:14px;font-weight:600;cursor:pointer}
-  button.ghost{background:var(--surface-soft);color:var(--text)}
+  [hidden]{display:none !important}
+  html,body{height:100%}
+  body{margin:0;font-family:var(--font);background:var(--bg);color:var(--text);
+       display:flex;flex-direction:column;height:100dvh;overflow:hidden;
+       -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+  button,input,select,textarea{font-family:inherit}
+  button{padding:9px 16px;border:0;border-radius:12px;background:var(--grad);color:var(--on-accent);
+         font-size:14px;font-weight:600;cursor:pointer;transition:transform .12s ease,box-shadow .15s ease,background .15s ease,opacity .15s}
+  button:hover:not(:disabled){box-shadow:0 4px 14px rgba(109,40,217,.22)}
+  button:active:not(:disabled){transform:scale(.97)}
+  button.ghost{background:var(--surface-soft);color:var(--accent-2);box-shadow:none}
+  button.ghost:hover:not(:disabled){background:var(--lavender)}
   button:disabled{opacity:.5;cursor:default}
-  #settings{display:none;gap:10px;flex-wrap:wrap;align-items:center;padding:12px 18px;
-            background:var(--surface-soft);border-bottom:1px solid var(--border);font-size:13px}
-  #settings.open{display:flex}
-  #settings label{color:var(--muted)}
-  #settings input{flex:1;min-width:220px}
-  #chat{flex:1;overflow-y:auto;padding:20px 16px;display:flex;flex-direction:column;gap:14px;
-        max-width:860px;width:100%;margin:0 auto}
-  .msg{max-width:82%;padding:12px 16px;border-radius:var(--radius);line-height:1.65;
-       white-space:pre-wrap;word-break:break-word;font-size:15px}
-  .msg.user{align-self:flex-end;background:var(--user-bg);color:var(--user-text);
-            border-bottom-right-radius:6px}
-  .msg.assistant{align-self:flex-start;background:var(--surface);border:1px solid var(--border);
-                 border-bottom-left-radius:6px}
-  .msg.error{align-self:center;background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;font-size:14px}
-  .msg .meta{display:block;margin-top:8px;font-size:11px;color:var(--muted)}
-  .empty{margin:auto;text-align:center;color:var(--muted);max-width:420px;line-height:1.7}
-  .empty strong{color:var(--text);font-size:20px;display:block;margin-bottom:6px}
-  form{display:flex;gap:10px;padding:14px 16px;background:var(--surface);
-       border-top:1px solid var(--border);max-width:860px;width:100%;margin:0 auto}
-  form textarea{flex:1;resize:none;padding:12px 14px;border:1px solid var(--border);
-                border-radius:14px;font:inherit;font-size:15px;max-height:140px}
-  form textarea:focus{outline:2px solid var(--accent-soft)}
-  #memoryIndicator{background:var(--surface-soft);color:var(--muted);font-size:12px;
-    padding:8px 10px;white-space:nowrap;align-self:center}
-  #memoryIndicator.unreviewed{color:#9f1239;background:#fff1f2;border:1px solid #fecdd3}
-  @media (max-width:640px){ .msg{max-width:92%} header p{display:none} }
+  button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{
+    outline:2px solid var(--accent);outline-offset:2px}
+  svg{display:block;flex:none}
 
-  #settings{max-height:55dvh;overflow:auto;flex-shrink:0}
-  #settings .panel{width:100%;max-width:860px;margin:auto;display:grid;gap:10px}
+  /* ---------- Header ---------- */
+  .topbar{position:sticky;top:0;z-index:20;flex:none;
+    background:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);
+    border-bottom:1px solid var(--hairline);padding-top:env(safe-area-inset-top)}
+  .topbar-row{display:flex;align-items:center;gap:10px;max-width:960px;margin:0 auto;padding:10px 18px 6px}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
+  .logo{width:38px;height:38px;border-radius:12px;background:var(--grad);color:#fff;display:grid;place-items:center;
+        box-shadow:var(--shadow-purple);flex:none}
+  .logo svg{width:22px;height:22px}
+  .brand-text{min-width:0}
+  header h1{font-size:17px;margin:0;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+  header .brand-text p{margin:0;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .spacer{flex:1 1 auto;min-width:0}
+  .topbar-actions{display:flex;align-items:center;gap:8px;min-width:0;justify-content:flex-end}
+  #memberBadge{display:inline-flex;align-items:center;gap:6px;max-width:220px;font-size:12.5px;font-weight:500;color:#4B3A78;
+    background:var(--surface-soft);border:1px solid var(--hairline);border-radius:999px;padding:6px 11px 6px 7px;
+    white-space:nowrap;overflow:hidden}
+  #memberBadge:empty{display:none}
+  #memberBadge .avatar{width:20px;height:20px;border-radius:50%;background:var(--grad);color:#fff;font-size:11px;font-weight:700;
+    display:grid;place-items:center;flex:none;text-transform:uppercase}
+  #memberBadge .who{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  #toggleSettings{flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:999px;font-size:13.5px;
+    background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:var(--shadow-sm)}
+  #toggleSettings:hover:not(:disabled){background:var(--surface-soft);box-shadow:var(--shadow-sm)}
+  #toggleSettings svg{width:16px;height:16px;color:var(--accent-2)}
+  .subbar{display:flex;align-items:center;gap:8px;max-width:960px;margin:0 auto;padding:2px 18px 10px}
+  .model-pill{position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%}
+  .model-pill .dot{position:absolute;left:12px;width:8px;height:8px;border-radius:50%;background:#10B981;
+    box-shadow:0 0 0 3px rgba(16,185,129,.18);pointer-events:none;transition:background .2s}
+  .model-pill.busy .dot{background:var(--accent);box-shadow:0 0 0 3px rgba(124,58,237,.18);animation:pulse 1.1s ease-in-out infinite}
+  select#model{appearance:none;-webkit-appearance:none;max-width:52vw;min-width:0;
+    padding:7px 32px 7px 28px;border-radius:999px;border:1px solid var(--border);background-color:var(--surface);
+    color:var(--text);font-size:13.5px;font-weight:500;cursor:pointer;text-overflow:ellipsis;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236D28D9' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 10px center;box-shadow:var(--shadow-sm)}
+  .subbar .new-chat{display:inline-flex;align-items:center;gap:6px;margin-left:auto;padding:7px 12px;border-radius:999px;
+    font-size:13px;background:var(--surface);color:var(--accent-2);border:1px solid var(--border);box-shadow:var(--shadow-sm)}
+  .subbar .new-chat:hover:not(:disabled){background:var(--surface-soft)}
+  .subbar .new-chat svg{width:15px;height:15px}
+  .status-text{font-size:12px;color:var(--muted);white-space:nowrap}
+  @keyframes pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.7);opacity:.6}}
+
+  select,input[type=password],input[type=text]{padding:10px 12px;border:1px solid var(--border);
+    border-radius:12px;background:var(--surface);color:var(--text);font-size:14px;transition:border-color .15s,box-shadow .15s}
+  input[type=password]:focus,input[type=text]:focus,select:focus,#settings textarea:focus{outline:none;border-color:var(--accent);
+    box-shadow:0 0 0 3px rgba(124,58,237,.15)}
+
+  /* ---------- Login gate ---------- */
+  #loginBanner{display:none}
+  body.core-unauth #loginBanner{display:flex}
+  body.core-unauth #chat, body.core-unauth #composer, body.core-unauth .subbar, body.core-unauth #toggleSettings{display:none !important}
+  #loginBanner{flex:1;align-items:center;justify-content:center;padding:24px 16px max(24px, env(safe-area-inset-bottom));overflow:auto}
+  .login-card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--hairline);border-radius:26px;
+    box-shadow:var(--shadow-md);padding:34px 26px 26px;text-align:center;position:relative;overflow:hidden}
+  .login-card::before{content:"";position:absolute;inset:0 0 auto 0;height:120px;
+    background:radial-gradient(120% 100% at 50% 0%, rgba(124,58,237,.16), rgba(124,58,237,0) 70%);pointer-events:none}
+  .login-emblem{width:68px;height:68px;border-radius:22px;margin:0 auto 18px;background:var(--grad);display:grid;place-items:center;
+    box-shadow:var(--shadow-purple);position:relative}
+  .login-emblem svg{width:38px;height:38px}
+  #loginBanner strong{display:block;font-size:22px;font-weight:700;letter-spacing:-.01em;position:relative}
+  #loginBanner p{margin:8px 0 0;color:var(--muted);font-size:14.5px;line-height:1.65;position:relative}
+  .login-cta{display:inline-flex;align-items:center;justify-content:center;gap:8px;margin-top:22px;width:100%;
+    padding:14px 18px;border-radius:16px;background:var(--grad);color:#fff !important;text-decoration:none;font-weight:600;font-size:15.5px;
+    box-shadow:var(--shadow-purple);position:relative;transition:transform .12s,box-shadow .15s}
+  .login-cta:hover{transform:translateY(-1px);box-shadow:0 10px 24px rgba(109,40,217,.34)}
+  .login-cta svg{width:18px;height:18px}
+  .login-points{list-style:none;margin:22px 0 0;padding:16px 0 0;border-top:1px solid var(--border);display:grid;gap:10px;text-align:left;position:relative}
+  .login-points li{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:#4B5563;line-height:1.5}
+  .login-points svg{width:17px;height:17px;color:var(--accent);margin-top:2px}
+
+  /* ---------- Settings sheet ---------- */
+  #settings{display:none}
+  #settings.open{display:flex}
+  #settings{position:fixed;inset:0;z-index:50;align-items:center;justify-content:center;padding:20px;
+    background:rgba(24,16,48,.38);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);font-size:13.5px;animation:fade .18s ease}
+  @keyframes fade{from{opacity:0}to{opacity:1}}
+  @keyframes sheetUp{from{transform:translateY(24px);opacity:.4}to{transform:none;opacity:1}}
+  #settings .panel{width:100%;max-width:680px;max-height:min(88dvh,900px);overflow:auto;overscroll-behavior:contain;
+    background:var(--bg);border:1px solid var(--hairline);border-radius:24px;box-shadow:0 30px 80px rgba(24,16,48,.28);
+    display:grid;gap:12px;padding:0 16px 16px;animation:sheetUp .22s ease}
+  .sheet-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;margin:0 -16px;padding:16px 16px 12px;
+    background:rgba(247,246,251,.9);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-bottom:1px solid var(--hairline)}
+  .sheet-head h2{margin:0;font-size:18px;font-weight:700}
+  .sheet-head .logo{width:32px;height:32px;border-radius:10px}
+  .sheet-head .logo svg{width:18px;height:18px}
+  #closeSettings{margin-left:auto;width:36px;height:36px;padding:0;border-radius:50%;display:grid;place-items:center;
+    background:var(--surface);color:var(--muted);border:1px solid var(--border);box-shadow:none}
+  #closeSettings svg{width:18px;height:18px}
+  .credit-card{border-radius:20px;padding:18px 20px;color:#fff;background:linear-gradient(135deg,#5B21B6 0%,#7C3AED 55%,#8B5CF6 100%);
+    box-shadow:var(--shadow-purple);position:relative;overflow:hidden}
+  .credit-card::after{content:"";position:absolute;right:-40px;top:-50px;width:180px;height:180px;border-radius:50%;
+    background:rgba(255,255,255,.10)}
+  .credit-card .eyebrow{font-size:11px;letter-spacing:.12em;font-weight:600;opacity:.85;text-transform:uppercase}
+  .credit-card .big{font-size:24px;font-weight:700;margin-top:4px;overflow-wrap:anywhere}
+  .credit-card .sub{font-size:13px;opacity:.9;margin-top:4px}
+  .card{background:var(--surface);border:1px solid var(--hairline);border-radius:18px;box-shadow:var(--shadow-sm);overflow:hidden}
+  .card > summary{list-style:none;display:flex;align-items:center;gap:10px;padding:14px 16px;cursor:pointer;font-weight:600;font-size:14.5px}
+  .card > summary::-webkit-details-marker{display:none}
+  .card > summary::after{content:"";width:8px;height:8px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
+    transform:rotate(45deg);transition:transform .18s;margin-left:auto;flex:none}
+  .card[open] > summary::after{transform:rotate(-135deg)}
+  .card > summary .ico{width:32px;height:32px;border-radius:10px;background:var(--surface-soft);color:var(--accent-2);display:grid;place-items:center;flex:none}
+  .card > summary .ico svg{width:17px;height:17px}
+  .card > summary .ttl{min-width:0}
+  .card > summary .ttl small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:1px}
+  .card-body{padding:0 16px 16px;display:grid;gap:10px}
+  .card-body > p{margin:0;color:var(--muted);line-height:1.6;font-size:13px}
+  .card-body code{font-family:var(--mono);font-size:12px;background:var(--surface-soft);color:var(--accent-2);padding:1px 6px;border-radius:6px}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;padding:4px 10px;border-radius:999px;
+    background:#F4F4F5;color:var(--muted);max-width:100%;overflow-wrap:anywhere}
+  .pill::before{content:"";width:7px;height:7px;border-radius:50%;background:#A1A1AA;flex:none}
+  .pill.ok{background:var(--success-soft);color:var(--success)}
+  .pill.ok::before{background:#10B981}
+  .pill.warn{background:#FFFBEB;color:#B45309}
+  .pill.warn::before{background:#F59E0B}
   .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-  #settings input[type=checkbox]{min-width:0;flex:none;accent-color:var(--accent)}
-  #settings input,#settings textarea,form textarea{min-width:0;max-width:100%}
-  #settings input:not([type=checkbox]){flex:1 1 160px}
-  #settings textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;font:inherit}
-  details{background:white;border-radius:12px;padding:12px;overflow-wrap:anywhere}
-  summary{cursor:pointer;font-weight:600}
-  details .row,details p{margin:10px 0 0}
-  #servers span{flex:1;min-width:100px}
-  #servers button{padding:6px 10px}
-  #chat{min-height:0}
-  header select{max-width:42vw}
+  #settings label{color:#4B5563}
+  #settings input:not([type=checkbox]),#settings select{flex:1 1 170px;min-width:0;max-width:100%}
+  #settings input[type=checkbox]{width:18px;height:18px;min-width:0;flex:none;accent-color:var(--accent);margin:0}
+  #settings textarea{width:100%;min-width:0;padding:10px 12px;border:1px solid var(--border);border-radius:12px;font:inherit;font-size:14px;resize:vertical}
+  #settings button{padding:9px 14px;font-size:13.5px}
+  #settings button.ghost{background:var(--surface-soft)}
+  #settings .switch{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;background:var(--bg);border:1px solid var(--border);cursor:pointer}
+  #memoryPreview{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;background:var(--bg);
+    border:1px dashed var(--border);border-radius:12px;padding:10px 12px;color:#374151}
+  #memoryList .row,#sessions .row,#servers .row{padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:var(--bg)}
+  #memoryList .row span,#servers .row span{flex:1;min-width:100px;overflow-wrap:anywhere}
+  #memoryList button,#sessions button,#servers button{padding:6px 10px;font-size:12.5px}
+  #sessions button{background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:none}
+  #skills .row{padding:6px 0}
+  #skills .row,#settings .row{overflow-wrap:anywhere}
+  .sheet-foot{display:flex;justify-content:flex-end}
+  #toast{position:fixed;left:50%;bottom:max(96px, calc(env(safe-area-inset-bottom) + 88px));transform:translate(-50%, 12px);
+    z-index:80;background:#18181B;color:#fff;font-size:13.5px;font-weight:500;padding:10px 16px;border-radius:999px;
+    box-shadow:0 10px 30px rgba(0,0,0,.22);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:calc(100vw - 32px);text-align:center}
+  #toast.show{opacity:1;transform:translate(-50%, 0)}
+
+  /* ---------- Chat feed ---------- */
+  #chat{flex:1;min-height:0;overflow-y:auto;padding:18px 16px 12px;display:flex;flex-direction:column;gap:14px;
+        max-width:860px;width:100%;margin:0 auto;scroll-behavior:smooth;overscroll-behavior:contain}
+  .msg-row{display:flex;gap:10px;max-width:86%;align-items:flex-start}
+  .msg-row.user{align-self:flex-end;justify-content:flex-end}
+  .msg-row.assistant{align-self:flex-start}
+  .msg-row.error{align-self:center;max-width:100%}
+  .avatar-dot{width:30px;height:30px;border-radius:10px;background:var(--grad);display:grid;place-items:center;flex:none;
+    margin-top:2px;box-shadow:0 4px 10px rgba(109,40,217,.22)}
+  .avatar-dot svg{width:17px;height:17px}
+  .msg{min-width:0;padding:11px 15px;border-radius:var(--radius);line-height:1.7;word-break:break-word;overflow-wrap:anywhere;font-size:15px;
+    animation:pop .18s ease}
+  @keyframes pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .msg.user{white-space:pre-wrap;width:fit-content;max-width:100%;background:var(--grad);color:var(--user-text,#fff);border-radius:18px 18px 4px 18px;
+    box-shadow:0 6px 16px rgba(109,40,217,.22)}
+  .msg.assistant{flex:0 1 auto;background:var(--surface);border:1px solid var(--hairline);border-radius:4px 18px 18px 18px;
+    box-shadow:var(--shadow-sm);white-space:pre-wrap}
+  .msg.assistant.rendered{white-space:normal}
+  .msg.error{background:var(--danger-soft);border:1px solid #FECDD3;color:var(--danger);font-size:14px;border-radius:14px}
+  .msg .meta-row{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:7px;border-top:1px solid var(--border);
+    font-size:11.5px;color:var(--muted)}
+  .msg .meta{margin-right:auto}
+  .copy-btn{background:transparent;color:var(--muted);font-size:11.5px;font-weight:500;padding:3px 8px;border-radius:8px;box-shadow:none}
+  .copy-btn:hover:not(:disabled){background:var(--surface-soft);color:var(--accent-2);box-shadow:none}
+  .msg.assistant.tool{align-self:flex-start;flex:none;width:fit-content;max-width:calc(100% - 40px);margin-left:40px;
+    background:transparent;border:0;box-shadow:none;padding:0;animation:none}
+  .msg.assistant:not(.tool),.msg.error{position:relative}
+  .msg.assistant:not(.tool){margin-left:40px;max-width:calc(100% - 40px)}
+  .msg.assistant:not(.tool)::before{content:"";position:absolute;left:-40px;top:2px;width:30px;height:30px;border-radius:10px;
+    background:var(--grad) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='1.9' stroke-linejoin='round'%3E%3Cpath d='M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z'/%3E%3Cpath d='M4 7.3 12 12l8-4.7M12 12v9.2' stroke-linecap='round'/%3E%3C/svg%3E") center/17px no-repeat;
+    box-shadow:0 4px 10px rgba(109,40,217,.22)}
+  .tool-pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px 6px 9px;border-radius:999px;font-size:13px;font-weight:500;
+    background:var(--surface-soft);color:var(--accent-2);border:1px solid var(--hairline);animation:pop .18s ease}
+  .tool-pill .tool-ico{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:#fff;color:var(--accent-2)}
+  .tool-pill .tool-ico svg{width:13px;height:13px}
+  .tool-pill.running .tool-ico svg{animation:spin .9s linear infinite}
+  .tool-pill.done .tool-ico{background:#10B981;color:#fff}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .thinking{display:inline-flex;gap:5px;align-items:center;padding:6px 2px}
+  .thinking i{width:7px;height:7px;border-radius:50%;background:var(--accent-soft);animation:bounce 1.2s infinite ease-in-out}
+  .thinking i:nth-child(2){animation-delay:.15s}.thinking i:nth-child(3){animation-delay:.3s}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  @keyframes bounce{0%,80%,100%{transform:translateY(0);opacity:.5}40%{transform:translateY(-5px);opacity:1}}
+
+  /* Markdown body */
+  .md > :first-child{margin-top:0}
+  .md > :last-child{margin-bottom:0}
+  .md p{margin:0 0 10px}
+  .md h2,.md h3,.md h4,.md h5,.md h6{margin:14px 0 6px;line-height:1.4;font-weight:700;letter-spacing:-.005em}
+  .md h2{font-size:18px}.md h3{font-size:16.5px}.md h4{font-size:15.5px}.md h5,.md h6{font-size:15px}
+  .md ul,.md ol{margin:4px 0 10px;padding-left:22px}
+  .md li{margin:3px 0}
+  .md li > ul,.md li > ol{margin:3px 0}
+  .md blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid var(--accent-soft);background:var(--surface-soft);border-radius:0 10px 10px 0;color:#3F3F46}
+  .md hr{border:0;border-top:1px solid var(--border);margin:12px 0}
+  .md a{color:var(--accent-2);text-decoration:underline;text-underline-offset:2px}
+  .md code{font-family:var(--mono);font-size:.88em;background:var(--surface-soft);color:var(--accent-3);
+    padding:2px 6px;border-radius:6px;border:1px solid var(--hairline)}
+  .md pre.code-block{margin:10px 0;background:#0F172A;color:#E2E8F0;border-radius:14px;overflow:hidden;border:1px solid #1E293B}
+  .md pre.code-block code{display:block;background:transparent;border:0;color:inherit;padding:12px 14px;overflow-x:auto;
+    font-size:13px;line-height:1.6;white-space:pre;border-radius:0}
+  .code-head{display:flex;align-items:center;justify-content:space-between;padding:6px 8px 6px 14px;background:#1E293B;
+    border-bottom:1px solid #334155}
+  .code-lang{font-family:var(--mono);font-size:11.5px;color:#94A3B8;text-transform:lowercase}
+  .code-head .copy-btn{color:#CBD5E1;background:rgba(255,255,255,.06);padding:4px 10px}
+  .code-head .copy-btn:hover:not(:disabled){background:rgba(255,255,255,.14);color:#fff}
+
+  /* Welcome */
+  .empty{margin:auto;text-align:center;max-width:560px;width:100%;padding:22px 8px;color:var(--muted)}
+  .welcome-card{background:var(--surface);border:1px solid var(--hairline);border-radius:26px;box-shadow:var(--shadow-md);
+    padding:30px 22px 24px;position:relative;overflow:hidden}
+  .welcome-card::before{content:"";position:absolute;inset:0 0 auto 0;height:140px;pointer-events:none;
+    background:radial-gradient(90% 100% at 50% 0%, rgba(124,58,237,.13), rgba(124,58,237,0) 70%)}
+  .welcome-emblem{position:relative;width:64px;height:64px;border-radius:20px;margin:0 auto 16px;background:var(--grad);
+    display:grid;place-items:center;box-shadow:var(--shadow-purple)}
+  .welcome-emblem svg{width:36px;height:36px}
+  .empty strong{position:relative;color:var(--text);font-size:22px;font-weight:700;display:block;margin-bottom:6px;letter-spacing:-.01em}
+  .empty .lead{position:relative;margin:0;line-height:1.7;font-size:14.5px}
+  .welcome-meta{position:relative;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}
+  .welcome-meta span{font-size:12.5px;padding:5px 11px;border-radius:999px;background:var(--surface-soft);color:var(--accent-2);border:1px solid var(--hairline)}
+  .welcome-meta span:empty{display:none}
+  .starters{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:20px}
+  .starters button{display:flex;align-items:center;gap:10px;text-align:left;padding:12px 14px;border-radius:16px;background:var(--bg);
+    border:1px solid var(--border);color:var(--text);font-size:14px;font-weight:500;box-shadow:none;line-height:1.45}
+  .starters button:hover:not(:disabled){background:var(--surface-soft);border-color:rgba(124,58,237,.28);box-shadow:none}
+  .starters .s-ico{width:30px;height:30px;border-radius:10px;background:#fff;color:var(--accent-2);display:grid;place-items:center;flex:none;
+    border:1px solid var(--hairline)}
+  .starters .s-ico svg{width:16px;height:16px}
+
+  /* ---------- Composer ---------- */
+  .dock{flex:none;width:100%;background:linear-gradient(to top, var(--bg) 70%, rgba(247,246,251,0));
+    padding:6px 14px max(12px, env(safe-area-inset-bottom))}
+  form#composer{display:flex;align-items:flex-end;gap:8px;max-width:860px;width:100%;margin:0 auto;padding:7px 7px 7px 8px;
+    background:var(--surface);border:1px solid var(--border);border-radius:22px;box-shadow:var(--shadow-md);transition:border-color .15s,box-shadow .15s}
+  form#composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(124,58,237,.14), var(--shadow-md)}
+  form textarea{flex:1;min-width:0;max-width:100%;resize:none;border:0;background:transparent;padding:9px 6px;font:inherit;font-size:15.5px;
+    line-height:1.5;min-height:42px;max-height:140px;color:var(--text);overflow-y:auto}
+  form textarea:focus{outline:none}
+  form textarea::placeholder{color:#9CA3AF}
+  #memoryIndicator{flex:none;display:inline-flex;align-items:center;gap:5px;background:var(--surface-soft);color:var(--accent-2);
+    font-size:12px;font-weight:500;padding:0 11px;height:42px;border-radius:999px;white-space:nowrap;max-width:38vw;overflow:hidden;box-shadow:none}
+  #memoryIndicator:hover:not(:disabled){background:var(--lavender);box-shadow:none}
+  #memoryIndicator.unreviewed{color:#9f1239;background:#fff1f2;border:1px solid #fecdd3}
+  .send-btn{flex:none;width:42px;height:42px;padding:0;border-radius:50%;display:grid;place-items:center;box-shadow:var(--shadow-purple)}
+  .send-btn svg{width:19px;height:19px}
+  .send-btn:disabled,.send-btn.inactive{opacity:.4;box-shadow:none;cursor:default}
+  #stop{flex:none;height:42px;padding:0 14px;border-radius:999px;background:#18181B;color:#fff;font-size:13.5px;display:inline-flex;align-items:center;gap:6px}
+  #stop svg{width:12px;height:12px}
   body:not(.core-mode) .core-only{display:none !important}
   body.core-mode .static-only{display:none}
   body.core-unauth #composer, body.core-unauth #settings{opacity:.55;pointer-events:none}
-  #loginBanner{display:none;margin:16px auto;max-width:860px;padding:16px 18px;background:var(--surface);
-    border:1px solid var(--border);border-radius:var(--radius)}
-  body.core-unauth #loginBanner{display:block}
-  #memberBadge{font-size:12px;color:var(--muted);white-space:nowrap}
-  @media(max-width:640px){
-    header{flex-wrap:wrap;gap:6px;padding:8px 12px}
-    header select{order:2;width:100%;max-width:100%}
-    #settings{padding:8px;max-height:46dvh}
-    form{padding:10px}
+
+  @media (max-width:640px){
+    .topbar-row{padding:8px 12px 4px;gap:8px}
+    .logo{width:34px;height:34px;border-radius:11px}
+    header h1{font-size:16px}
+    header .brand-text p{display:none}
+    #memberBadge{max-width:34vw;padding:5px 9px 5px 5px}
+    #toggleSettings{padding:7px 10px}
+    #toggleSettings .lbl{display:inline}
+    .subbar{padding:2px 12px 8px}
+    select#model{max-width:58vw}
+    .status-text{display:none}
+    #chat{padding:14px 12px 8px;gap:12px}
+    .msg-row{max-width:94%}
+    .msg-row.assistant{max-width:100%}
+    .avatar-dot{width:26px;height:26px;border-radius:9px}
+    .avatar-dot svg{width:15px;height:15px}
+    .msg.assistant.tool{margin-left:34px;max-width:calc(100% - 34px)} .msg.assistant:not(.tool){margin-left:34px;max-width:calc(100% - 34px)} .msg.assistant:not(.tool)::before{left:-34px;width:26px;height:26px;border-radius:9px;background-size:15px}
+    .msg{font-size:15px;padding:10px 13px}
+    .starters{grid-template-columns:1fr}
+    .welcome-card{padding:24px 16px 18px;border-radius:22px}
+    .dock{padding:4px 10px max(10px, env(safe-area-inset-bottom))}
+    #memoryIndicator{max-width:34vw;padding:0 9px}
+    #settings{padding:0;align-items:flex-end}
+    #settings .panel{max-width:100%;max-height:92dvh;border-radius:24px 24px 0 0;padding:0 12px max(16px, env(safe-area-inset-bottom))}
+    .sheet-head{margin:0 -12px;padding:14px 14px 10px}
+    .sheet-head::before{content:"";position:absolute;top:6px;left:50%;width:40px;height:4px;border-radius:4px;background:#D4D4D8;transform:translateX(-50%)}
   }
+  @media (max-width:380px){
+    #toggleSettings .lbl{display:none}
+    #memberBadge{max-width:30vw}
+  }
+  @media (prefers-reduced-motion:reduce){ *{animation:none !important;transition:none !important;scroll-behavior:auto !important} }
+  @media (max-width:420px){
+    #memberBadge .who{max-width:22vw}
+    header h1{font-size:15.5px}
+  }
+  .pill:empty{display:none}
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">S</div>
-  <div>
-    <h1>SYDEAR Agent</h1>
-    <p>เอเจนต์ของคุณ ใช้เครดิต SYDEAR Gateway</p>
+<header class="topbar">
+  <div class="topbar-row">
+    <div class="brand">
+      <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
+      <div class="brand-text">
+        <h1>SYDEAR Agent</h1>
+        <p>เอเจนต์ของคุณ ใช้เครดิต SYDEAR Gateway</p>
+      </div>
+    </div>
+    <div class="spacer"></div>
+    <div class="topbar-actions">
+      <span id="memberBadge" class="core-only"></span>
+      <button class="ghost" id="toggleSettings" type="button" aria-haspopup="dialog" aria-controls="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <span class="lbl">ตั้งค่า</span>
+      </button>
+    </div>
   </div>
-  <div class="spacer"></div>
-  <span id="memberBadge" class="core-only"></span>
-  <select id="model" aria-label="เลือกโมเดล"></select>
-  <button class="ghost" id="toggleSettings" type="button">ตั้งค่า</button>
+  <div class="subbar">
+    <label class="model-pill" id="modelPill">
+      <span class="dot" aria-hidden="true"></span>
+      <select id="model" aria-label="เลือกโมเดล"></select>
+    </label>
+    <span class="status-text" id="statusText">พร้อมใช้งาน</span>
+    <button class="ghost new-chat" id="reset" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+      แชทใหม่
+    </button>
+  </div>
 </header>
 
 <div id="loginBanner" role="alert">
-  <strong>เข้าสู่ระบบด้วยบัญชี SYDEAR</strong>
-  <p>โหมด Core ต้องใช้บัญชีสมาชิก SYDEAR ก่อนตั้งค่าและคุยกับเอเจนต์</p>
-  <p><a id="loginLink" href="https://portal.sydear.space">ไปที่หน้าเข้าสู่ระบบ</a></p>
+  <div class="login-card">
+    <div class="login-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
+    <strong>เข้าสู่ระบบด้วยบัญชี SYDEAR</strong>
+    <p>โหมด Core ต้องใช้บัญชีสมาชิก SYDEAR ก่อนตั้งค่าและคุยกับเอเจนต์</p>
+    <a class="login-cta" id="loginLink" href="https://portal.sydear.space">เข้าสู่ระบบด้วย SYDEAR
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+    <ul class="login-points">
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>ใช้เครดิต SYDEAR Gateway ของบัญชีคุณ ไม่ต้องวางคีย์เอง</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>คีย์และโทเคนถูกเก็บเข้ารหัสบนเซิร์ฟเวอร์</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>ล็อกอินเสร็จแล้วกลับมาที่หน้านี้ทันที</li>
+    </ul>
+  </div>
 </div>
 
-<section id="settings"><div class="panel"><div class="row">
-  <label for="apiKey">SYDEAR Gateway API key</label>
-  <input id="apiKey" type="password" placeholder="วางคีย์ของคุณที่นี่ เก็บในเบราว์เซอร์เครื่องนี้เท่านั้น"
-         autocomplete="off">
-  <button id="saveKey" type="button">บันทึกคีย์</button>
-  <button id="issueKey" class="core-only" type="button">ออกคีย์ SYDEAR อัตโนมัติ</button>
-  <button id="clearSydearKey" class="ghost core-only" type="button">ลบคีย์ SYDEAR</button>
-  <span id="keyState"></span>
-</div>
-  <details open><summary>ห้องสนทนา</summary>
-    <label class="row"><input type="checkbox" id="persistHistory">
+<section id="settings" role="dialog" aria-modal="true" aria-label="ตั้งค่า"><div class="panel">
+  <div class="sheet-head">
+    <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
+    <h2>ตั้งค่า</h2>
+    <button id="closeSettings" type="button" aria-label="ปิดหน้าตั้งค่า"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <div class="credit-card">
+    <div class="eyebrow">SYDEAR Agent</div>
+    <div class="big" id="settingsWho">ผู้ช่วยส่วนตัวของคุณ</div>
+    <div class="sub" id="settingsSummary">ใช้เครดิต SYDEAR Gateway · เลือกโมเดลได้จากแถบด้านบน</div>
+  </div>
+
+  <details class="card" open><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M16 7l3 3"/></svg></span><span class="ttl">SYDEAR Gateway / API Key<small>คีย์สำหรับเรียกโมเดล</small></span></summary>
+  <div class="card-body">
+    <div class="row">
+      <label for="apiKey">SYDEAR Gateway API key</label>
+      <input id="apiKey" type="password" placeholder="วางคีย์ของคุณที่นี่ เก็บในเบราว์เซอร์เครื่องนี้เท่านั้น" autocomplete="off">
+    </div>
+    <div class="row">
+      <button id="saveKey" type="button">บันทึกคีย์</button>
+      <button id="issueKey" class="core-only" type="button">ออกคีย์ SYDEAR อัตโนมัติ</button>
+      <button id="clearSydearKey" class="ghost core-only" type="button">ลบคีย์ SYDEAR</button>
+    </div>
+    <div><span class="pill" id="keyState"></span></div>
+  </div></details>
+
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="ttl">ห้องสนทนา<small>บันทึกและเปิดประวัติแชท</small></span></summary>
+  <div class="card-body">
+    <label class="switch"><input type="checkbox" id="persistHistory">
       บันทึกประวัติถาวรในเบราว์เซอร์นี้ (ปิดอยู่ = ประวัติหายเมื่อปิดหน้า)</label>
     <div class="row">
       <input id="sessionSearch" type="text" placeholder="ค้นหาห้องสนทนา" aria-label="ค้นหาห้องสนทนา">
       <button id="newSession" type="button">ห้องใหม่</button>
     </div>
-    <div id="sessions"></div>
+    <div id="sessions" class="row" style="display:grid"></div>
     <p id="sessionState" role="status"></p>
     <p id="storageWarning" role="alert"></p>
-  </details>
-  <details open><summary>สกิลในเครื่อง</summary><div id="skills"></div></details>
-  <details id="memoryDetails"><summary>ความจำส่วนตัว</summary>
+  </div></details>
+
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.2 5.3L20 9l-4.5 3.8L17 18l-5-3-5 3 1.5-5.2L4 9l5.8-.7z"/></svg></span><span class="ttl">สกิลในเครื่อง<small>เปิดหรือปิดสกิลที่มากับเอเจนต์</small></span></summary>
+  <div class="card-body"><div id="skills"></div></div></details>
+
+  <details class="card" id="memoryDetails"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a4 4 0 0 0-4 4 3.5 3.5 0 0 0-1 6.8V17a3 3 0 0 0 5 2.2A3 3 0 0 0 17 17v-2.2A3.5 3.5 0 0 0 16 8a4 4 0 0 0-4-4z"/><path d="M12 4v15"/></svg></span><span class="ttl">ความจำส่วนตัว<small>สิ่งที่เอเจนต์จำเกี่ยวกับคุณ</small></span></summary>
+  <div class="card-body">
     <p>เก็บในเบราว์เซอร์ ความจำที่เกี่ยวข้องและเปิดใช้จะส่งให้โมเดล ห้ามใส่รหัสลับ
     ลบความจำจะไม่ลบประวัติแชท และลบห้องสนทนาจะไม่ลบความจำระยะยาว</p>
     <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น เรียกฉันว่าไซเดียร์ ตอบเป็นภาษาไทย"></textarea>
-    <button id="saveMemory">บันทึกความจำ</button> <span id="saved" role="status"></span>
+    <div class="row"><button id="saveMemory">บันทึกความจำ</button> <span class="pill" id="saved" role="status"></span></div>
     <div class="row">
       <input id="newMemory" type="text" placeholder="เพิ่มความจำรายการใหม่" aria-label="เพิ่มความจำ">
       <button id="addMemory" type="button">เพิ่มความจำ</button>
-      <button id="migrateMemory" type="button">ย้ายความจำเดิมเข้ารายการ</button>
+      <button id="migrateMemory" class="ghost" type="button">ย้ายความจำเดิมเข้ารายการ</button>
     </div>
-    <div id="memoryList"></div>
+    <div id="memoryList" style="display:grid;gap:8px"></div>
     <p>ความจำที่จะส่งให้โมเดลกับข้อความถัดไป:</p>
     <pre id="memoryPreview">ไม่มี</pre>
-  </details>
-  <details><summary>เครื่องทำงาน · Computer</summary>
+  </div></details>
+
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="ttl">InstaBox Sandbox · เครื่องทำงาน<small>ไม่บังคับ ใช้เมื่ออยากให้เอเจนต์มีเครื่องทำงาน</small></span></summary>
+  <div class="card-body">
     <p>ค่าเริ่มต้นคือไม่ต่อเครื่อง แชท ความจำ สกิล และ MCP ใช้ได้โดยไม่มีค่าเครื่อง
     ถ้าต้องการเครื่อง ให้สมัคร InstaBox free tier เอง แล้วใส่ <code>INSTABOX_API_KEY</code>
     รูปแบบ <code>ibk_...</code> คีย์นี้แยกจากคีย์ SYDEAR และถูกส่งเฉพาะในหัวข้อ
@@ -159,14 +454,18 @@
              placeholder="รหัสเครื่อง m_... ถ้ามีอยู่แล้ว">
       <input id="instaboxMachineName" type="text" aria-label="ชื่อเครื่อง InstaBox"
              placeholder="ชื่อเครื่อง ถ้าไม่ระบุรหัส">
+    </div>
+    <div class="row">
       <button id="saveCompute" type="button">บันทึกเครื่อง</button>
       <button class="ghost" id="checkCompute" type="button">เช็กสถานะเครื่อง</button>
       <button class="ghost" id="clearInstaboxKey" type="button">ลบคีย์เครื่อง</button>
       <button class="ghost" id="pauseCompute" type="button">พักเครื่อง</button>
     </div>
-    <p id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0</p>
-  </details>
-  <details class="core-only" id="telegramPanel"><summary>Telegram Bot</summary>
+    <div><span class="pill" id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0</span></div>
+  </div></details>
+
+  <details class="card core-only" id="telegramPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 3-10 18-3-8-8-3z"/><path d="M22 3 9 13"/></svg></span><span class="ttl">Telegram Bot<small>คุยกับเอเจนต์ผ่านบอทส่วนตัว</small></span></summary>
+  <div class="card-body">
     <p>ตั้งค่าบอทส่วนตัวจากหน้านี้ได้เลย ไม่ต้องแก้ไฟล์ .env โทเคนถูกเก็บเข้ารหัสบนเซิร์ฟเวอร์
     และจะไม่ถูกส่งกลับมาแสดงแบบเต็ม</p>
     <div class="row">
@@ -175,28 +474,32 @@
       <input id="telegramOwnerId" type="text" aria-label="Telegram owner id"
              placeholder="รหัสผู้ใช้ Telegram ของคุณ">
     </div>
-    <label class="row"><input type="checkbox" id="telegramEnabled"> เปิดบอท Telegram</label>
+    <label class="switch"><input type="checkbox" id="telegramEnabled"> เปิดบอท Telegram</label>
     <div class="row">
       <button id="saveTelegram" type="button">บันทึก Telegram</button>
       <button class="ghost" id="clearTelegramToken" type="button">ลบโทเคนบอท</button>
     </div>
-    <p id="telegramState" role="status">หยุดอยู่</p>
-  </details>
-  <details><summary>ขั้นสูง · ปลายทางโมเดลกำหนดเอง</summary>
+    <div><span class="pill" id="telegramState" role="status">หยุดอยู่</span></div>
+  </div></details>
+
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><circle cx="8" cy="17" r="1.6" fill="currentColor"/></svg></span><span class="ttl">ขั้นสูง · ปลายทางโมเดลกำหนดเอง<small>ใช้เฉพาะเมื่อต้องการ endpoint อื่น</small></span></summary>
+  <div class="card-body">
     <p>ค่าเริ่มต้นใช้ SYDEAR Gateway ที่ https://sydear.space/v1 เปิดตัวเลือกนี้เฉพาะเมื่อต้องการ
     OpenAI-compatible endpoint อื่น ระบบจะยืนยัน origin ก่อนใช้ และไม่ส่งคีย์ตาม redirect ข้ามโดเมน</p>
-    <label class="row"><input type="checkbox" id="customProvider"> ใช้ปลายทางกำหนดเอง</label>
+    <label class="switch"><input type="checkbox" id="customProvider"> ใช้ปลายทางกำหนดเอง</label>
     <div class="row">
       <input id="customBaseUrl" type="text" aria-label="Custom base URL" placeholder="https://example.com/v1">
       <input id="customKey" type="password" autocomplete="off" aria-label="Custom provider key"
              placeholder="คีย์ของปลายทางนี้ แยกจากคีย์ SYDEAR">
       <button id="saveAdvanced" type="button">บันทึกปลายทาง</button>
     </div>
-    <p id="advancedState" role="status">ใช้ SYDEAR Gateway ตามค่าเริ่มต้น</p>
-  </details>
-  <details><summary>เครื่องมือภายนอก · MCP</summary>
+    <div><span class="pill" id="advancedState" role="status">ใช้ SYDEAR Gateway ตามค่าเริ่มต้น</span></div>
+  </div></details>
+
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg></span><span class="ttl">เครื่องมือภายนอก · MCP<small>เชื่อมเซิร์ฟเวอร์เครื่องมือที่ไว้ใจได้</small></span></summary>
+  <div class="card-body">
     <p>เชื่อมต่อเฉพาะเซิร์ฟเวอร์ที่ไว้ใจได้และเปิด CORS เครื่องมือและผลลัพธ์จะส่งให้โมเดล การเชื่อมต่อมีผลจนกว่าจะโหลดหน้าใหม่</p>
-    <div id="servers"></div>
+    <div id="servers" style="display:grid;gap:8px"></div>
     <div class="row">
       <input id="serverName" type="text" aria-label="ชื่อ MCP" placeholder="ชื่อ เช่น weather">
       <input id="serverUrl" type="text" aria-label="URL" placeholder="https://example.org/mcp">
@@ -204,23 +507,35 @@
       <button id="connect">เชื่อมต่อ</button>
     </div>
     <p id="status" role="status"></p>
-  </details>
-  <button class="ghost" id="reset">เริ่มแชทใหม่</button>
+  </div></details>
 </div></section>
 
 <main id="chat">
   <div class="empty" id="empty">
-    <strong>สวัสดี ฉันคือ SYDEAR Agent</strong>
-    ใส่คีย์ SYDEAR Gateway ในตั้งค่า เลือกโมเดล แล้วสั่งงานได้เลย
-    ลองถาม “ตอนนี้ที่กรุงเทพฯ กี่โมง ใช้นาฬิกาให้หน่อย”
+    <div class="welcome-card">
+      <div class="welcome-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
+      <strong>สวัสดี ฉันคือ SYDEAR Agent</strong>
+      <p class="lead">เลือกโมเดล แล้วสั่งงานได้เลย ฉันเรียกเครื่องมืออย่างนาฬิกาให้ได้ด้วย</p>
+      <div class="welcome-meta"><span id="welcomeModel"></span><span id="welcomeCredit" class="core-only"></span></div>
+      <div class="starters" id="starters">
+        <button type="button" data-prompt="เช็กเวลากรุงเทพตอนนี้ ใช้นาฬิกาให้หน่อย"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>เช็กเวลากรุงเทพตอนนี้</button>
+        <button type="button" data-prompt="ช่วยสรุปงานให้หน่อย ฉันจะวางรายละเอียดงานให้ต่อ"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>ช่วยสรุปงานให้หน่อย</button>
+        <button type="button" data-prompt="ช่วยคิดไอเดียโพสต์สำหรับโซเชียลให้หน่อย"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg></span>ช่วยคิดไอเดียโพสต์</button>
+        <button type="button" data-prompt="ทดสอบเรียกเครื่องมือ ตอนนี้กี่โมงแล้ว"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"/></svg></span>ทดสอบเรียกเครื่องมือ</button>
+      </div>
+    </div>
   </div>
 </main>
 
+<div class="dock">
 <form id="composer">
   <button id="memoryIndicator" type="button">ความจำ: ไม่มี</button>
-  <textarea id="input" rows="1" placeholder="พิมพ์ข้อความสั่งงาน… (Enter ส่ง, Shift+Enter ขึ้นบรรทัด)"></textarea>
-  <button id="stop" type="button" hidden>หยุด</button><button id="send" type="submit">ส่ง</button>
+  <textarea id="input" rows="1" placeholder="พิมพ์ข้อความสั่งงาน..." aria-label="พิมพ์ข้อความสั่งงาน"></textarea>
+  <button id="stop" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>หยุด</button>
+  <button class="send-btn" id="send" type="submit" aria-label="ส่ง" title="ส่ง"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </form>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script type="module" src="src/app.js"></script>
 </body>

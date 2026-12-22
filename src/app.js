@@ -18,6 +18,7 @@ import { createMemoryManager, memoryCandidate } from "./memory.js";
 import { buildContext, createMemoryReviewState, resolveMemoryApproval } from "./context.js";
 import { migrateLegacyMemory, saveLegacyMemory } from "./legacy-migration.js";
 import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from "./core-client.js";
+import { renderMarkdownInto, copyButton } from "./markdown.js";
 
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), inputEl = $("input"), sendBtn = $("send");
@@ -69,12 +70,14 @@ $("saveKey").addEventListener("click", async () => {
       coreSettings = await coreClient.saveSettings(key ? { sydearApiKey: key } : {});
       keyEl.value = "";
       renderCoreSettings();
+      showToast(key ? "บันทึกคีย์แล้ว" : "คงคีย์เดิมไว้");
     } catch (err) { keyStateEl.textContent = err.message; }
     return;
   }
   if (key) localStorage.setItem(KEY_STORAGE, key);
   else localStorage.removeItem(KEY_STORAGE);
   renderKeyState();
+  showToast(key ? "บันทึกคีย์แล้ว" : "ล้างคีย์แล้ว");
 });
 function renderKeyState() {
   if (coreMode) {
@@ -132,6 +135,44 @@ renderComputeState((localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none") ==
   ? "ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0"
   : "เลือก InstaBox แล้ว ใส่คีย์ของบัญชีคุณเอง");
 
+// Header user chip: small avatar initial + ellipsized name/credits.
+function renderMemberBadge(text, who) {
+  const badge = $("memberBadge");
+  if (!badge) return;
+  badge.title = text;
+  if (typeof document.createElement !== "function" || typeof badge.replaceChildren !== "function") {
+    badge.textContent = text;
+    return;
+  }
+  const avatar = document.createElement("span");
+  avatar.className = "avatar";
+  avatar.setAttribute?.("aria-hidden", "true");
+  avatar.textContent = String(who || "S").trim().charAt(0) || "S";
+  const label = document.createElement("span");
+  label.className = "who";
+  label.textContent = text;
+  badge.replaceChildren(avatar, label);
+  const whoEl = $("settingsWho");
+  if (whoEl) whoEl.textContent = String(who || "สมาชิก SYDEAR");
+  const creditEl = $("welcomeCredit");
+  if (creditEl && coreBoot.creditBalance != null)
+    creditEl.textContent = "เครดิต " + Number(coreBoot.creditBalance).toLocaleString("th-TH");
+  const summary = $("settingsSummary");
+  if (summary && coreBoot.creditBalance != null)
+    summary.textContent = "เครดิตคงเหลือ " + Number(coreBoot.creditBalance).toLocaleString("th-TH") + " · ใช้เครดิต SYDEAR Gateway";
+}
+
+function syncStatusPills() {
+  for (const id of ["keyState", "computeState", "telegramState", "advancedState", "saved"]) {
+    const el = $(id);
+    if (!el?.classList?.toggle) continue;
+    const text = el.textContent || "";
+    const ok = /บันทึกคีย์|ออกคีย์|กำลังทำงาน|เชื่อมต่อแล้ว|พร้อม|บันทึกคีย์เครื่องแล้ว|ใช้ปลายทางกำหนดเอง|บันทึกแล้ว|ย้ายแล้ว/.test(text) &&
+      !/ยังไม่|ผิดพลาด|หยุดอยู่/.test(text);
+    el.classList.toggle("ok", ok);
+  }
+}
+
 function telegramLabel(status) {
   if (!status || status.state === "stopped") return "หยุดอยู่";
   if (status.state === "running") return "กำลังทำงาน";
@@ -148,7 +189,8 @@ function renderCoreSettings() {
   if ($("telegramEnabled")) $("telegramEnabled").checked = Boolean(coreSettings.telegramEnabled);
   if ($("memberBadge")) {
     const credit = coreBoot.creditBalance == null ? "" : " · เครดิต " + coreBoot.creditBalance;
-    $("memberBadge").textContent = (coreBoot.displayName || coreBoot.email || coreBoot.userId || "สมาชิก SYDEAR") + credit;
+    renderMemberBadge((coreBoot.displayName || coreBoot.email || coreBoot.userId || "สมาชิก SYDEAR") + credit,
+      coreBoot.displayName || coreBoot.email || coreBoot.userId || "S");
   }
   renderKeyState();
   renderComputeState(coreSettings.computeProvider === "instabox"
@@ -192,6 +234,7 @@ $("saveAdvanced")?.addEventListener("click", () => {
     if (key) localStorage.setItem(CUSTOM_KEY_STORAGE, key);
     localStorage.setItem(CUSTOM_ORIGIN_STORAGE, origin);
     $("advancedState").textContent = "ใช้ปลายทางกำหนดเอง: " + origin;
+    showToast("บันทึกปลายทางแล้ว");
   } catch (err) {
     $("advancedState").textContent = err.message;
   }
@@ -212,6 +255,7 @@ $("saveCompute")?.addEventListener("click", async () => {
       if (provider === "none") return;
       const status = await currentCompute().status();
       renderComputeState(status.detail || status.state);
+      showToast("บันทึกการตั้งค่าเครื่องแล้ว");
     } catch (err) { renderComputeState(err.message); }
     return;
   }
@@ -257,6 +301,7 @@ $("issueKey")?.addEventListener("click", async () => {
     coreSettings = await coreClient.settings();
     renderCoreSettings();
     keyStateEl.textContent = "ออกคีย์แล้ว · " + (issued.sydearKeyMask || coreSettings.sydearKeyMask || "");
+    showToast("ออกคีย์ SYDEAR แล้ว");
   } catch (err) { keyStateEl.textContent = err.message; }
 });
 $("clearSydearKey")?.addEventListener("click", async () => {
@@ -287,6 +332,7 @@ $("saveTelegram")?.addEventListener("click", async () => {
     });
     $("telegramToken").value = "";
     renderCoreSettings();
+    showToast("บันทึก Telegram แล้ว");
   } catch (err) { $("telegramState").textContent = err.message; }
 });
 $("clearTelegramToken")?.addEventListener("click", async () => {
@@ -302,11 +348,98 @@ modelEl.addEventListener("change", async () => {
   catch (err) { keyStateEl.textContent = err.message; }
 });
 
+const emptyEl = $("empty");
+function setEmptyVisible(visible) {
+  if (!emptyEl) return;
+  emptyEl.hidden = !visible;
+  if (visible && typeof chatEl.append === "function" && !(chatEl.children || []).includes?.(emptyEl)) {
+    // Put the welcome card back after the feed was cleared with replaceChildren().
+    if (typeof chatEl.prepend === "function") chatEl.prepend(emptyEl);
+    else chatEl.append(emptyEl);
+  }
+}
+function clearChat() {
+  chatEl.replaceChildren();
+  setEmptyVisible(true);
+}
+
+const TOOL_PREFIX = "เรียกเครื่องมือ · ";
+const ICON_TOOL_RUNNING = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
+const ICON_TOOL_DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+const richDom = () => typeof document.createDocumentFragment === "function" && typeof document.createElement === "function";
+let pendingTools = [];
+
+function decorateTool(el, name) {
+  el.classList?.add?.("tool");
+  const pill = document.createElement("span");
+  pill.className = "tool-pill running";
+  const ico = document.createElement("span");
+  ico.className = "tool-ico";
+  ico.innerHTML = ICON_TOOL_RUNNING; // static icon markup, no user data
+  const label = document.createElement("span");
+  label.className = "tool-label";
+  label.textContent = TOOL_PREFIX + name;
+  pill.append(ico, label);
+  el.replaceChildren(pill);
+  el.rawText = TOOL_PREFIX + name;
+  pendingTools.push({ pill, ico });
+}
+function finishTools() {
+  for (const { pill, ico } of pendingTools) {
+    pill.className = "tool-pill done";
+    ico.innerHTML = ICON_TOOL_DONE;
+  }
+  pendingTools = [];
+}
+
+function showThinking(el) {
+  if (!richDom() || typeof el.replaceChildren !== "function") return;
+  const wrap = document.createElement("span");
+  wrap.className = "thinking";
+  wrap.setAttribute?.("aria-hidden", "true");
+  for (let i = 0; i < 3; i++) wrap.append(document.createElement("i"));
+  const sr = document.createElement("span");
+  sr.className = "sr-only";
+  sr.textContent = "กำลังคิด…";
+  el.replaceChildren(wrap, sr);
+}
+
+// Render an assistant reply as safe Markdown, keeping the plain source text in
+// rawText (used by copy and by tests that run against a minimal DOM double).
+function renderAssistant(el, text) {
+  el.rawText = text;
+  if (!richDom() || typeof el.replaceChildren !== "function") {
+    el.textContent = text;
+    return;
+  }
+  const body = document.createElement("div");
+  body.className = "md";
+  el.replaceChildren(body);
+  renderMarkdownInto(body, text);
+  el.classList?.add?.("rendered");
+}
+
+function addAssistantFooter(el, metaText) {
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  meta.textContent = metaText || "";
+  if (!richDom()) { el.append(meta); return; }
+  const row = document.createElement("div");
+  row.className = "meta-row";
+  row.append(meta, copyButton("คัดลอก", () => el.rawText || ""));
+  el.append(row);
+}
+
 function addMessage(role, text = "") {
-  $("empty")?.remove();
+  setEmptyVisible(false);
   const el = document.createElement("div");
-  el.className = `msg ${role}`;
+  el.className = "msg " + role;
+  el.rawText = text;
   el.textContent = text;
+  if (role === "assistant" && richDom() && typeof el.replaceChildren === "function") {
+    if (text.startsWith(TOOL_PREFIX)) decorateTool(el, text.slice(TOOL_PREFIX.length));
+    else if (text && text !== "กำลังคิด…") renderAssistant(el, text);
+  }
   chatEl.append(el);
   chatEl.scrollTop = chatEl.scrollHeight;
   return el;
@@ -331,6 +464,7 @@ $("saveMemory").onclick = async () => {
   const result = await saveLegacyMemory({
     memories, storage: localStorage, key: memoryKey, value, intentSource });
   $("saved").textContent = result.status === "saved" ? "บันทึกแล้ว" : "ล้างแล้ว";
+  showToast($("saved").textContent === "บันทึกแล้ว" ? "บันทึกความจำแล้ว" : "ล้างความจำแล้ว");
   announceMemoryChange();
   await renderMemoryPreview();
   memoryReview.markReviewed(); // user's own save in this tab
@@ -565,7 +699,7 @@ async function renderSessions() {
     remove.onclick = async () => {
       if (!confirm("ลบห้องสนทนานี้และประวัติทั้งหมด?\nลบเฉพาะประวัติแชท ความจำระยะยาวจะไม่ถูกลบ")) return;
       await sessions.remove(session.id);
-      if (activeSessionId === session.id) { activeSessionId = null; history.length = 0; chatEl.replaceChildren(); }
+      if (activeSessionId === session.id) { activeSessionId = null; history.length = 0; clearChat(); }
       renderSessions();
     };
     row.append(open, rename, remove);
@@ -576,7 +710,7 @@ async function openSession(id) {
   activeSessionId = id;
   history.length = 0;
   history.push(...await sessions.history(id));
-  chatEl.replaceChildren();
+  clearChat();
   for (const message of history)
     if (message.role === "user" || (message.role === "assistant" && message.content))
       addMessage(message.role, message.content);
@@ -596,7 +730,7 @@ $("stop").onclick = () => current?.abort();
 $("reset").onclick = () => {
   history.length = 0;
   activeSessionId = null;
-  chatEl.replaceChildren();
+  clearChat();
   $("settings").classList.remove("open");
   inputEl.focus();
 };
@@ -682,22 +816,25 @@ $("composer").onsubmit = async e => {
         timeouts,
         chat: async opts => {
           bubble = addMessage("assistant", "กำลังคิด…");
+          showThinking(bubble);
           let answer = "";
           const onDelta = chunk => {
             answer += chunk;
-            bubble.textContent = answer;
+            bubble.rawText = answer;
+            if (richDom() && typeof bubble.replaceChildren === "function") renderAssistant(bubble, answer);
+            else bubble.textContent = answer;
             chatEl.scrollTop = chatEl.scrollHeight;
           };
           const result = coreMode
             ? await streamCoreChat({ ...opts, model, onDelta })
             : await streamChat({ ...opts, model, apiKey, timeoutMs: timeouts.llmMs,
               baseUrl: providerSettings.baseUrl, onDelta });
+          finishTools();
           if (!answer) bubble.remove();
-          if (answer && Number.isFinite(result.usage?.total_tokens)) {
-            const meta = document.createElement("span");
-            meta.className = "meta";
-            meta.textContent = model + " · " + result.usage.total_tokens + " tokens";
-            bubble.append(meta);
+          else {
+            renderAssistant(bubble, answer);
+            addAssistantFooter(bubble, Number.isFinite(result.usage?.total_tokens)
+              ? model + " · " + result.usage.total_tokens + " tokens" : model);
           }
           return result;
         },
@@ -737,7 +874,8 @@ $("composer").onsubmit = async e => {
       renderSessions();
     }
   } catch (err) {
-    if (bubble?.textContent === "กำลังคิด…") bubble.remove();
+    finishTools();
+    if (bubble && (bubble.rawText ?? bubble.textContent) === "กำลังคิด…") bubble.remove();
     addMessage("error", current.signal.aborted ? "หยุดแล้ว" : err.message);
   } finally {
     current = null;
@@ -753,3 +891,98 @@ inputEl.onkeydown = e => {
     $("composer").requestSubmit();
   }
 };
+
+// ---------- UI polish: composer autosize, settings sheet, starters, status ----------
+function autosizeInput() {
+  if (!inputEl?.style) return;
+  inputEl.style.height = "auto";
+  const next = Math.min(Math.max(inputEl.scrollHeight || 0, 42), 140);
+  if (inputEl.scrollHeight) inputEl.style.height = next + "px";
+  inputEl.style.overflowY = inputEl.scrollHeight > 140 ? "auto" : "hidden";
+}
+inputEl?.addEventListener?.("input", autosizeInput);
+autosizeInput();
+
+function syncSendState() {
+  if (!sendBtn) return;
+  // Visual-only disabled state: a disabled submit button would make
+  // form.requestSubmit() a no-op, and submit already ignores empty input.
+  const inactive = Boolean(current) || !inputEl.value.trim() || Boolean(inputEl.disabled);
+  sendBtn.classList?.toggle?.("inactive", inactive);
+  sendBtn.setAttribute?.("aria-disabled", String(inactive));
+}
+inputEl?.addEventListener?.("input", syncSendState);
+syncSendState();
+
+function setBusy(busy) {
+  $("modelPill")?.classList?.toggle?.("busy", busy);
+  const status = $("statusText");
+  if (status) status.textContent = busy ? "กำลังคิด…" : "พร้อมใช้งาน";
+  document.body?.classList?.toggle?.("busy", busy);
+}
+
+const settingsEl = $("settings");
+function closeSettings() {
+  settingsEl?.classList?.remove?.("open");
+  $("toggleSettings")?.focus?.();
+}
+$("closeSettings")?.addEventListener?.("click", closeSettings);
+settingsEl?.addEventListener?.("click", event => {
+  if (event.target === settingsEl) settingsEl.classList.remove("open");
+});
+globalThis.addEventListener?.("keydown", event => {
+  if (event.key === "Escape" && settingsEl?.classList?.contains?.("open")) closeSettings();
+});
+
+let toastTimer;
+function showToast(text) {
+  const toast = $("toast");
+  if (!toast || !text) return;
+  toast.textContent = text;
+  toast.classList?.add?.("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList?.remove?.("show"), 2200);
+}
+toastTimer?.unref?.();
+function refreshWelcomeMeta() {
+  const el = $("welcomeModel");
+  if (el && modelEl) el.textContent = "โมเดล " + modelEl.value;
+}
+modelEl?.addEventListener?.("change", refreshWelcomeMeta);
+setTimeout(refreshWelcomeMeta, 0)?.unref?.();
+
+for (const chip of $("starters")?.querySelectorAll?.("button[data-prompt]") || []) {
+  chip.addEventListener("click", () => {
+    if (current || inputEl.disabled) return;
+    inputEl.value = chip.dataset?.prompt || chip.getAttribute?.("data-prompt") || "";
+    autosizeInput();
+    syncSendState();
+    $("composer").requestSubmit();
+    syncSendState();
+  });
+}
+
+// Wrap composer submit so the send button and status indicator follow loading.
+const baseSubmit = $("composer").onsubmit;
+if (typeof baseSubmit === "function") {
+  $("composer").onsubmit = async event => {
+    setBusy(true);
+    if (sendBtn) sendBtn.disabled = true;
+    try { await baseSubmit(event); }
+    finally {
+      setBusy(false);
+      autosizeInput();
+      syncSendState();
+    }
+  };
+}
+
+// Keep settings status pills colored as their text changes.
+if (typeof MutationObserver === "function") {
+  const pillObserver = new MutationObserver(() => syncStatusPills());
+  for (const id of ["keyState", "computeState", "telegramState", "advancedState", "saved"]) {
+    const el = $(id);
+    if (el) pillObserver.observe(el, { childList: true, characterData: true, subtree: true });
+  }
+  syncStatusPills();
+}

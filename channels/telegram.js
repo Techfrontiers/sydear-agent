@@ -12,7 +12,7 @@ import {
 } from "../src/compute.js";
 import "../src/compute-instabox.js";
 
-export function createBot(env, request = fetch, chat = streamChat, store = null) {
+export function createBot(env, request = fetch, chat = streamChat, store = null, options = {}) {
   const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner,
     SYDEAR_API_KEY: apiKey, SYDEAR_MODEL: model = MODELS[0] } = env;
   const providerConfig = resolveProviderConfig(env, { apiKey });
@@ -28,6 +28,8 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
     machineName: computeConfig.machineName,
     autoPauseMinutes: computeConfig.autoPauseMinutes,
     timeoutMs: timeouts.toolMs,
+    fetchImpl: options.fetchImpl,
+    baseUrl: options.instaboxBaseUrl,
   });
   const registry = new ToolRegistry();
   registerClock(registry);
@@ -76,9 +78,11 @@ export function createBot(env, request = fetch, chat = streamChat, store = null)
     catch (err) { loading = null; throw err; }
   }
   async function api(method, body) {
+    const timeout = AbortSignal.timeout(40000);
+    const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
     const response = await request("https://api.telegram.org/bot" + token + "/" + method, {
       method: "POST", headers: { "Content-Type": "application/json" }, redirect: "error",
-      body: JSON.stringify(body), signal: AbortSignal.timeout(40000),
+      body: JSON.stringify(body), signal,
     });
     if (!response.ok) throw new Error("Telegram HTTP " + response.status);
     const data = await response.json();

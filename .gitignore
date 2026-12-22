@@ -2,5 +2,9 @@
 .env.*
 !.env.example
 *.key
+*.db
+*.db-wal
+*.db-shm
+data/
 node_modules/
 .DS_Store

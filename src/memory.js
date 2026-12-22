@@ -285,7 +285,7 @@ export function autoLearnEnabled(storage) {
   catch { return true; }
 }
 
-const normalizeFact = text => String(text || "").normalize("NFKC").toLowerCase()
+export const normalizeFact = text => String(text || "").normalize("NFKC").toLowerCase()
   .replace(/[\s\u200b]+/g, " ").replace(/[.!?。]+$/g, "").trim();
 
 // Secret guard for auto-learned facts: API keys / tokens (shared

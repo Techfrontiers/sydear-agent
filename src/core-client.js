@@ -60,6 +60,21 @@ export function createCoreClient({
       if (!res.ok) throw new Error(data.error || "บันทึกการตั้งค่าไม่สำเร็จ");
       return data;
     },
+    async identity() {
+      const { res, data } = await request("/api/identity");
+      if (!res.ok) throw new Error(data.error || "โหลดตัวตนของผู้ช่วยไม่สำเร็จ");
+      return data;
+    },
+    async saveIdentity(patch) {
+      const { res, data } = await request("/api/identity", { method: "PUT", body: patch });
+      if (!res.ok) throw new Error(data.error || "บันทึกตัวตนของผู้ช่วยไม่สำเร็จ");
+      return data;
+    },
+    async accountStatus() {
+      const { res, data } = await request("/api/account-status");
+      if (!res.ok) throw new Error(data.error || "ดูสถานะบัญชีไม่สำเร็จ");
+      return data;
+    },
     async issueKey() {
       const { res, data } = await request("/api/gateway/issue-key", { method: "POST", body: {} });
       if (!res.ok) throw new Error(data.error || "ออกคีย์ไม่สำเร็จ");

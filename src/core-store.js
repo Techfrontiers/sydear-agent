@@ -9,6 +9,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { dirname, resolve } from "node:path";
 import { MODELS } from "./provider.js";
 import {
+  DEFAULT_AGENT_NAME, normalizeAgentName, normalizeAgentPersona,
+} from "./identity.js";
+import {
   AUTO_MEMORY_MAX_CHARS, AUTO_MEMORY_MAX_ITEMS, looksLikeSecret, normalizeFact,
 } from "./memory.js";
 import {
@@ -345,6 +348,12 @@ export function createCoreStore({
       telegram_bot_token_enc TEXT,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS user_identity (
+      user_id TEXT PRIMARY KEY,
+      agent_name TEXT NOT NULL DEFAULT 'SYDEAR Agent',
+      agent_persona TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS user_sessions (
       user_id TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -509,6 +518,14 @@ export function createCoreStore({
       sydear_api_key_enc=excluded.sydear_api_key_enc,
       instabox_api_key_enc=excluded.instabox_api_key_enc,
       telegram_bot_token_enc=excluded.telegram_bot_token_enc,
+      updated_at=excluded.updated_at`);
+  const selectIdentityStmt = db.prepare("SELECT * FROM user_identity WHERE user_id = ?");
+  const upsertIdentityStmt = db.prepare(`INSERT INTO user_identity (
+      user_id, agent_name, agent_persona, updated_at
+    ) VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      agent_name=excluded.agent_name,
+      agent_persona=excluded.agent_persona,
       updated_at=excluded.updated_at`);
   const listTelegramStmt = db.prepare(
     "SELECT user_id FROM user_settings WHERE telegram_enabled = 1",
@@ -914,6 +931,26 @@ export function createCoreStore({
     },
     saveSydearKey(userId, apiKey) {
       return this.saveSettings(userId, { sydearApiKey: apiKey });
+    },
+    // ---------- Agent identity (per user; defaults when never saved) ----------
+    getIdentity(userId) {
+      const row = selectIdentityStmt.get(asUserId(userId));
+      return {
+        agentName: row ? normalizeAgentName(row.agent_name) : DEFAULT_AGENT_NAME,
+        agentPersona: row ? normalizeAgentPersona(row.agent_persona) : "",
+      };
+    },
+    saveIdentity(userId, patch = {}) {
+      const uid = asUserId(userId);
+      const current = this.getIdentity(uid);
+      const next = {
+        agentName: patch.agentName == null ? current.agentName : normalizeAgentName(patch.agentName),
+        agentPersona: patch.agentPersona == null ? current.agentPersona : normalizeAgentPersona(patch.agentPersona),
+      };
+      if (looksLikeSecret(next.agentName) || looksLikeSecret(next.agentPersona))
+        throw httpError(400, "ข้อมูลอาจเป็นรหัสผ่านหรือข้อมูลลับ ระบบไม่บันทึก");
+      upsertIdentityStmt.run(uid, next.agentName, next.agentPersona, Date.now());
+      return next;
     },
     listTelegramEnabledUserIds() {
       return listTelegramStmt.all().map(row => row.user_id);

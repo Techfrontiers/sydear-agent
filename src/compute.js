@@ -125,7 +125,7 @@ export function registerComputeTools(toolRegistry, provider, {
   };
 
   add("compute_status", {
-    name: "compute_status", description: "ดูสถานะเครื่องที่เชื่อมต่อ",
+    name: "compute_status", description: "ดูสถานะของเครื่อง InstaBox (คอมพิวเตอร์ Linux ระยะไกล) ที่เชื่อมต่อเท่านั้น ไม่ใช่เครดิตหรือบัญชี SYDEAR Gateway ถ้าผู้ใช้ถามเครดิตคงเหลือหรือข้อมูลบัญชี ให้ใช้ account_status",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   }, async () => JSON.stringify(await provider.status()), true);
 

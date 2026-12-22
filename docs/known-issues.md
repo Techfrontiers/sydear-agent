@@ -50,3 +50,10 @@
 - Concurrent appendTurn seq ซ้ำ turnCount ผิด duplicate ไม่ idempotent
 - Telegram restart ขอ offset 0 ทั้งที่บันทึก offset ไว้แล้ว
 - Docker SQLite เขียน `/app` ไม่ได้เมื่อ non-root — ย้ายไป volume `/data`
+
+## แก้แล้วใน Stage 2.4 Review Fixes
+
+- Migration ความจำเดิมข้ามแท็บลบข้อมูลที่แท็บอื่นเพิ่งแก้ทิ้ง
+- Telegram initialization พลาดแล้ว poll จาก offset 0 ประวัติหาย
+  และ mark done ทั้งที่บันทึกไม่สำเร็จ
+- Preview ความจำไม่ sync ข้ามแท็บ ส่งความจำที่ผู้ใช้ยังไม่เห็นโดยอัตโนมัติ

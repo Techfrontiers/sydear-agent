@@ -69,4 +69,15 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | P1-03 preview ตรง request body, legacy แสดงและแนบจริง, scope แยก, ไม่ซ้ำหลังย้าย | ผ่าน unit + เบราว์เซอร์จริง |
 | P2-02 offset 42 โหลดก่อน poll แรก, replay/reset dedupe, send failure ไม่ retry, context cap หลัง restart | ผ่าน mock Telegram |
 | เบราว์เซอร์จริง Chromium: เดิม 2 ชุด + multi-tab IndexedDB append 40 turn สองแท็บ seq ไม่ซ้ำ | ผ่าน 3/3 (opt-in `SYDEAR_BROWSER_TEST=1`) |
-| เทสต์รวม | `npm test` ผ่าน 44, ข้าม browser opt-in 2 (ไม่นับเป็นผ่าน) |
+| เทสต์รวมรอบแรก | `npm test` ผ่าน 44, ข้าม browser opt-in (ไม่นับเป็นผ่าน) |
+
+## Stage 2.4 Review Fixes
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-05 DB พลาดตอนโหลด session/history/offset: ไม่ poll, retry โหลด offset 42 + ประวัติครบ ไม่ซ้ำ | ผ่าน mock Telegram + failure injection (ก่อนแก้พัง 6/6) |
+| P1-05 concurrent poll ใช้ initialization เดียว, บันทึกประวัติพลาดไม่ส่ง/ไม่ done/offset ไม่เลื่อน, เขียน offset พลาด RAM ไม่เลื่อน | ผ่าน |
+| P1-04 แท็บ B แก้/ลบความจำเดิมระหว่าง migration, สองแท็บย้ายพร้อมกัน, พลาดแล้ว retry, reload กลางทาง, ไม่เขียนทับที่ผู้ใช้แก้ | ผ่าน (ต้นฉบับไม่หาย ไม่มีข้อมูลซ้ำ) |
+| P2-03 revision เปลี่ยนเมื่อ add/edit/delete/disable/scope/legacy, พิมพ์ query ใหม่สถานะเดิมไม่ต้องยืนยัน | ผ่าน |
+| เบราว์เซอร์จริงสองแท็บ: B เพิ่มความจำ preview A sync เอง, ความจำที่ A ยังไม่เห็นต้องยืนยันก่อนส่ง (ปฏิเสธ = ไม่ส่ง), migration ข้ามแท็บ | ผ่าน Chromium จริง 4/4 ชุด browser |
+| เทสต์รวม | `npm test` ผ่าน 58, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |

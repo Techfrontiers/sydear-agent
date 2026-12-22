@@ -63,3 +63,16 @@
 รายละเอียด root cause/วิธีแก้/ผลทดสอบอยู่ใน PR description และ
 `docs/storage-architecture.md` + `docs/data-integrity.md`
 ไม่ merge main ไม่ deploy ไม่ใช้เครดิตจริง ไม่เลือก LICENSE ไม่เริ่ม Stage 3
+
+## Stage 2.4 Review Fixes (รายงานส่งมังคุด Final Review)
+
+- P1-04 Cross-tab migration: Web Locks + snapshot version check
+  แท็บอื่นแก้ระหว่างย้ายจะไม่ถูกลบ conflict แจ้งภาษาไทย retry ไม่ซ้ำ
+- P1-05 Telegram init: temp state, loaded หลังสำเร็จเท่านั้น,
+  retry ได้, concurrent init เดียว, บันทึกประวัติก่อนส่งคำตอบ
+- P2-03 Cross-tab preview: BroadcastChannel + storage event sync,
+  state/sent revision, ยืนยันก่อนส่งความจำที่ยังไม่เห็น
+- ผลทดสอบ: `npm test` ผ่าน 58 ข้าม browser opt-in 4,
+  เบราว์เซอร์จริงสองแท็บผ่าน 4/4, CI/Docker ดูใน PR #6
+- ไม่ merge main ไม่ deploy ไม่ใช้เครดิตจริง ไม่เลือก LICENSE ไม่เริ่ม Stage 3
+- พร้อม Final Review ก่อนอนุมัติ Stage 3 (LICENSE ยังรอเจ้าของตัดสิน)

@@ -49,3 +49,25 @@ duplicate turn ID พร้อมกันได้ผล duplicate หนึ่
 SQLite WAL + `synchronous=FULL` ปิดแล้วเปิดข้อมูลอยู่ครบ
 IndexedDB transaction ข้ามแท็บ serialize กันเอง
 Migration schema ล้มเหลว rollback ไม่ครึ่งทาง
+
+## Stage 2.4 Review Fixes (P1-04, P1-05, P2-03)
+
+- **Cross-tab legacy migration:** อ่าน → ย้าย → ตรวจปลายทาง → ลบต้นฉบับ
+  ทั้งชุดอยู่ใต้ Web Locks ข้ามแท็บ (`sydear-agent.legacy-memory`)
+  การบันทึกความจำเดิมใน UI ใช้ล็อกเดียวกัน และก่อนลบมีการอ่านต้นฉบับ
+  ซ้ำเทียบ snapshot หากแท็บอื่นแก้หรือลบระหว่างทาง จะเก็บต้นฉบับไว้
+  แจ้ง conflict ภาษาไทย ไม่ลบข้อมูลใหม่ทิ้ง retry ไม่เกิดซ้ำ
+  ความจำที่ผู้ใช้แก้แล้วไม่ถูกเขียนทับ (conflict เก็บต้นฉบับไว้)
+- **Telegram initialization:** โหลด session/history/offset ลง temp state
+  และ commit เมื่อสำเร็จครบเท่านั้น `loaded` ตั้งหลังสุด การโหลดพลาด
+  ทำให้ poll รอบนั้นล้มเหลวโดยไม่เรียก `getUpdates` รอบถัดไป retry
+  โหลดใหม่ทั้งหมด concurrent poll ใช้ initialization เดียวกัน
+  ประวัติถูกบันทึกก่อนส่งคำตอบ บันทึกพลาด = ไม่ส่ง ไม่ mark done
+  offset ไม่เลื่อน และประวัติใน RAM ถูก rollback ให้ตรงฐานข้อมูล
+  offset ใน RAM เลื่อนหลังเขียนลงฐานข้อมูลสำเร็จเท่านั้น
+- **Cross-tab memory preview:** การแก้ความจำประกาศผ่าน BroadcastChannel
+  ความจำเดิม sync ผ่าน storage event ทุก build มี `stateRevision`
+  (สถานะความจำทั้งหมด) และ `sentRevision` (ชุดที่จะส่งจริง)
+  ก่อนส่งหากสถานะเปลี่ยนและชุดที่จะส่งไม่ใช่ชุดที่ preview แสดงไว้
+  ระบบรีเฟรช preview และขอการยืนยันก่อนเสมอ ความจำที่ลบหรือปิด
+  จากแท็บอื่นไม่ถูกส่งกลับไป

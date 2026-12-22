@@ -1,6 +1,7 @@
-// Long-term memory (Stage 2.3). User-confirmed only: nothing is saved
-// autonomously. Memories are owner-scoped, can be toggled per item, and
-// only relevant enabled memories are injected into model context.
+// Long-term memory (Stage 2.3, hardened in Stage 2.4). User-confirmed
+// only: nothing is saved autonomously. Memories are owner-scoped, can be
+// toggled per item, and only relevant enabled memories in the requested
+// scope are injected into model context.
 
 const newId = () => globalThis.crypto?.randomUUID?.() ||
   `mem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -8,14 +9,27 @@ const newId = () => globalThis.crypto?.randomUUID?.() ||
 const tokens = text => String(text).toLowerCase()
   .split(/[^a-z0-9\u0E00-\u0E7F]+/i).filter(t => t.length >= 2);
 
+// Deterministic ID for migrated legacy lines: retrying a migration
+// targets the same records instead of creating duplicates.
+export function legacyMemoryId(owner, line, index) {
+  let hash = 5381;
+  const input = owner + "\0" + index + "\0" + line;
+  for (let i = 0; i < input.length; i++)
+    hash = ((hash << 5) + hash + input.charCodeAt(i)) >>> 0;
+  return `legacy-${hash.toString(16)}-${index}`;
+}
+
 export function createMemoryManager(store, { owner }) {
   if (!owner) throw new Error("ต้องระบุเจ้าของความจำ");
   const manager = {
-    async add(text, { scope = "personal", source = "user", confirmed = false } = {}) {
+    // Whether records survive reload/restart. Callers must not delete a
+    // migration source while this is false (RAM fallback).
+    persistent: Boolean(store.persistent),
+    async add(text, { scope = "personal", source = "user", confirmed = false, id } = {}) {
       if (!confirmed) throw new Error("ต้องให้ผู้ใช้ยืนยันก่อนบันทึกความจำ");
       const clean = String(text || "").trim().slice(0, 2000);
       if (!clean) throw new Error("ความจำว่างเปล่า");
-      return store.put("memories", owner, newId(),
+      return store.put("memories", owner, id || newId(),
         { text: clean, scope, source, enabled: true, createdAt: Date.now() });
     },
     async list() {
@@ -24,15 +38,20 @@ export function createMemoryManager(store, { owner }) {
         .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     },
     async update(id, text) {
-      const row = await store.get("memories", owner, id);
-      if (!row) throw new Error("ไม่พบความจำ");
-      return store.put("memories", owner, id,
-        { ...row, text: String(text).trim().slice(0, 2000), updatedAt: Date.now() });
+      return store.transaction(async tx => {
+        const row = await tx.get("memories", owner, id);
+        if (!row) throw new Error("ไม่พบความจำ");
+        return tx.put("memories", owner, id,
+          { ...row, text: String(text).trim().slice(0, 2000), updatedAt: Date.now() });
+      });
     },
     async setEnabled(id, enabled) {
-      const row = await store.get("memories", owner, id);
-      if (!row) throw new Error("ไม่พบความจำ");
-      return store.put("memories", owner, id, { ...row, enabled: Boolean(enabled), updatedAt: Date.now() });
+      return store.transaction(async tx => {
+        const row = await tx.get("memories", owner, id);
+        if (!row) throw new Error("ไม่พบความจำ");
+        return tx.put("memories", owner, id,
+          { ...row, enabled: Boolean(enabled), updatedAt: Date.now() });
+      });
     },
     async remove(id) { return store.delete("memories", owner, id); },
     async search(query) {
@@ -40,11 +59,13 @@ export function createMemoryManager(store, { owner }) {
       const rows = await manager.list();
       return q ? rows.filter(m => m.text.toLowerCase().includes(q)) : rows;
     },
-    // Relevant = enabled memories sharing a token/substring with the query.
-    // Identity-style questions ("ฉันชื่ออะไร") match name/timezone memories
-    // via hint words so the acceptance flow works without embeddings.
-    async relevant(query, limit = 10) {
-      const rows = (await manager.list()).filter(m => m.enabled);
+    // Relevant = enabled memories IN SCOPE sharing a token/substring
+    // with the query. Scope is enforced here, not just stored: a
+    // "work" memory never enters a "personal" context and vice versa.
+    async relevant(query, { limit = 10, scopes = ["personal"] } = {}) {
+      const allowed = new Set(scopes);
+      const rows = (await manager.list())
+        .filter(m => m.enabled && allowed.has(m.scope || "personal"));
       const q = String(query || "").toLowerCase();
       if (!q) return rows.slice(0, limit);
       const hints = [];
@@ -58,8 +79,8 @@ export function createMemoryManager(store, { owner }) {
       }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
       return scored.slice(0, limit).map(x => x.memory);
     },
-    async contextFor(query) {
-      const memories = await manager.relevant(query);
+    async contextFor(query, options) {
+      const memories = await manager.relevant(query, options);
       return {
         memories,
         text: memories.length
@@ -67,21 +88,44 @@ export function createMemoryManager(store, { owner }) {
       };
     },
     // Migrate legacy free-text memory (one item per non-empty line).
-    // Caller deletes the legacy copy only after this resolves.
+    // Stage 2.4 guarantees:
+    // - all lines land in ONE transaction: partial failure rolls back,
+    //   the source text is untouched and migration can be retried;
+    // - deterministic IDs: retry after a crash creates no duplicates;
+    // - destination records are re-read and verified before returning;
+    // - result reports `persistent`; when false (RAM fallback) the
+    //   caller MUST keep the source, because records die on reload.
     async migrateLegacy(text, { confirmed = false } = {}) {
       if (!confirmed) throw new Error("ต้องให้ผู้ใช้ยืนยันก่อนย้ายความจำเดิม");
       const lines = String(text || "").split("\n").map(s => s.trim()).filter(Boolean);
-      const created = [];
-      for (const line of lines)
-        created.push(await manager.add(line, { source: "legacy-migration", confirmed: true }));
+      const created = await store.transaction(async tx => {
+        const out = [];
+        for (const [index, line] of lines.entries()) {
+          const id = legacyMemoryId(owner, line, index);
+          const existing = await tx.get("memories", owner, id);
+          if (existing && existing.text === line) { out.push(existing); continue; }
+          out.push(await tx.put("memories", owner, id, {
+            text: line.slice(0, 2000), scope: "personal",
+            source: "legacy-migration", enabled: true,
+            createdAt: existing?.createdAt || Date.now(),
+          }));
+        }
+        return out;
+      });
+      // Verify destination before the caller may delete the source.
+      for (const [index, line] of lines.entries()) {
+        const row = await store.get("memories", owner, legacyMemoryId(owner, line, index));
+        if (!row || row.text !== line)
+          throw new Error("ย้ายความจำไม่สำเร็จ ข้อมูลปลายทางไม่ตรง ต้นฉบับยังอยู่ครบ ลองอีกครั้ง");
+      }
+      created.persistent = Boolean(store.persistent);
+      created.verified = true;
       return created;
     },
   };
   return manager;
 }
 
-// Detect an explicit "จำไว้ว่า ..." request. Returns candidate text or null.
-// The caller must still ask the user to confirm before saving.
 export function memoryCandidate(text) {
   const match = String(text || "").match(/จำไว้ว่า\s*(.+)/s);
   return match ? match[1].trim().slice(0, 2000) : null;

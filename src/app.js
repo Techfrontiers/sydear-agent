@@ -9,6 +9,7 @@ import { createIndexedDBStorage } from "./storage-indexeddb.js";
 import { createSessionManager } from "./sessions.js";
 import { createMemoryManager, memoryCandidate } from "./memory.js";
 import { buildContext } from "./context.js";
+import { migrateLegacyMemory, withLegacyLock } from "./legacy-migration.js";
 
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), inputEl = $("input"), sendBtn = $("send");
@@ -55,11 +56,15 @@ function addMessage(role, text = "") {
 const servers = new Map();
 const memoryKey = "sydear-agent.memory";
 $("memory").value = localStorage.getItem(memoryKey) || "";
-$("saveMemory").onclick = () => {
-  const memory = $("memory").value.trim();
-  if (memory) localStorage.setItem(memoryKey, memory);
-  else localStorage.removeItem(memoryKey);
-  $("saved").textContent = memory ? "บันทึกแล้ว" : "ล้างแล้ว";
+$("saveMemory").onclick = async () => {
+  // Same cross-tab lock as migration: an edit cannot land midway
+  // through another tab's migration and be deleted with the source.
+  await withLegacyLock(async () => {
+    const memory = $("memory").value.trim();
+    if (memory) localStorage.setItem(memoryKey, memory);
+    else localStorage.removeItem(memoryKey);
+    $("saved").textContent = memory ? "บันทึกแล้ว" : "ล้างแล้ว";
+  });
   renderMemoryPreview();
 };
 $("memory").oninput = () => { $("saved").textContent = ""; };
@@ -186,15 +191,18 @@ $("migrateMemory").onclick = async () => {
   if (!legacy) { $("saved").textContent = "ไม่มีความจำเดิมให้ย้าย"; return; }
   if (!confirm("ย้ายความจำเดิมเข้ารายการความจำ แล้วลบต้นฉบับ?")) return;
   try {
-    const created = await memories.migrateLegacy(legacy, { confirmed: true });
-    if (created.length && created.verified && created.persistent) {
-      localStorage.removeItem(memoryKey);
+    // Locked, snapshot-checked migration: a concurrent tab edit is
+    // never deleted with the source (P1-04).
+    const result = await migrateLegacyMemory(
+      { memories, storage: localStorage, key: memoryKey });
+    if (result.status === "migrated") {
       $("memory").value = "";
-      $("saved").textContent = "ย้ายแล้ว " + created.length + " รายการ";
-    } else if (created.length) {
-      // Volatile storage: keep the source or reload would lose everything.
-      $("saved").textContent =
-        "ย้ายเข้าหน่วยความจำชั่วคราวแล้ว แต่ที่เก็บถาวรใช้ไม่ได้ จึงเก็บต้นฉบับไว้ ไม่ลบ";
+      $("saved").textContent = "ย้ายแล้ว " + result.created.length + " รายการ";
+    } else if (result.status === "empty") {
+      $("saved").textContent = "ไม่มีความจำเดิมให้ย้าย";
+    } else {
+      $("saved").textContent = result.message;
+      $("memory").value = localStorage.getItem(memoryKey) || "";
     }
   } catch (e) {
     $("saved").textContent = e.message;

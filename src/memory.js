@@ -98,28 +98,38 @@ export function createMemoryManager(store, { owner }) {
     async migrateLegacy(text, { confirmed = false } = {}) {
       if (!confirmed) throw new Error("ต้องให้ผู้ใช้ยืนยันก่อนย้ายความจำเดิม");
       const lines = String(text || "").split("\n").map(s => s.trim()).filter(Boolean);
+      const conflicts = [];
       const created = await store.transaction(async tx => {
         const out = [];
         for (const [index, line] of lines.entries()) {
           const id = legacyMemoryId(owner, line, index);
           const existing = await tx.get("memories", owner, id);
           if (existing && existing.text === line) { out.push(existing); continue; }
+          if (existing) {
+            // P1-04: user edited the migrated record; never overwrite it.
+            conflicts.push(id);
+            out.push(existing);
+            continue;
+          }
           out.push(await tx.put("memories", owner, id, {
             text: line.slice(0, 2000), scope: "personal",
             source: "legacy-migration", enabled: true,
-            createdAt: existing?.createdAt || Date.now(),
+            createdAt: Date.now(),
           }));
         }
         return out;
       });
       // Verify destination before the caller may delete the source.
+      // Conflict rows verify as the user's edited text, not the line.
       for (const [index, line] of lines.entries()) {
-        const row = await store.get("memories", owner, legacyMemoryId(owner, line, index));
-        if (!row || row.text !== line)
+        const id = legacyMemoryId(owner, line, index);
+        const row = await store.get("memories", owner, id);
+        if (!row || (row.text !== line && !conflicts.includes(id)))
           throw new Error("ย้ายความจำไม่สำเร็จ ข้อมูลปลายทางไม่ตรง ต้นฉบับยังอยู่ครบ ลองอีกครั้ง");
       }
       created.persistent = Boolean(store.persistent);
       created.verified = true;
+      created.conflicts = conflicts;
       return created;
     },
   };

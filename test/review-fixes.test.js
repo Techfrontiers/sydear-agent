@@ -150,3 +150,126 @@ test("P1-05 offset save failure does not advance in-memory offset", async () => 
   await poll();
   assert.deepEqual(offsets, [42, 42], "retry still starts from stored offset");
 });
+
+// P1-04 cross-tab legacy migration.
+import { createMemoryManager } from "../src/memory.js";
+import { migrateLegacyMemory } from "../src/legacy-migration.js";
+
+function fakeLocalStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    getItem: k => data.get(k) ?? null,
+    setItem: (k, v) => data.set(k, String(v)),
+    removeItem: k => data.delete(k),
+  };
+}
+const LEGACY_KEY = "sydear-agent.memory";
+async function persistentMemories() {
+  const inner = await createMemoryStorage().init();
+  const store = { ...inner, persistent: true,
+    get: inner.get, list: inner.list, put: inner.put,
+    delete: inner.delete, transaction: inner.transaction, init: inner.init };
+  return createMemoryManager(store, { owner: "web-user" });
+}
+function mutexLock() {
+  let queue = Promise.resolve();
+  return fn => {
+    const run = queue.then(fn, fn);
+    queue = run.then(() => {}, () => {});
+    return run;
+  };
+}
+
+test("P1-04 tab B edits legacy during tab A migration: B data survives", async () => {
+  const memories = await persistentMemories();
+  const storage = fakeLocalStorage({ [LEGACY_KEY]: "ชื่อไซเดียร์" });
+  const realMigrate = memories.migrateLegacy.bind(memories);
+  memories.migrateLegacy = async (text, opts) => {
+    storage.setItem(LEGACY_KEY, "ชื่อไซเดียร์\nข้อมูลใหม่จากแท็บ B");
+    return realMigrate(text, opts);
+  };
+  const result = await migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  assert.equal(result.status, "conflict");
+  assert.equal(storage.getItem(LEGACY_KEY), "ชื่อไซเดียร์\nข้อมูลใหม่จากแท็บ B",
+    "source with tab B edit is kept, not deleted");
+  // Retry migrates the new line too, without duplicating the first.
+  memories.migrateLegacy = realMigrate;
+  const retry = await migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  assert.equal(retry.status, "migrated");
+  assert.equal(storage.getItem(LEGACY_KEY), null);
+  assert.equal((await memories.list()).length, 2);
+});
+
+test("P1-04 tab B deletes legacy during migration: no resurrection, retry safe", async () => {
+  const memories = await persistentMemories();
+  const storage = fakeLocalStorage({ [LEGACY_KEY]: "เวลาไทย" });
+  const realMigrate = memories.migrateLegacy.bind(memories);
+  memories.migrateLegacy = async (text, opts) => {
+    storage.removeItem(LEGACY_KEY);
+    return realMigrate(text, opts);
+  };
+  const result = await migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  assert.equal(result.status, "conflict");
+  assert.equal(storage.getItem(LEGACY_KEY), null, "deleted source not recreated");
+  assert.equal((await memories.list()).length, 1);
+});
+
+test("P1-04 two tabs migrate concurrently: one wins, no duplicates", async () => {
+  const memories = await persistentMemories();
+  const storage = fakeLocalStorage({ [LEGACY_KEY]: "หนึ่ง\nสอง" });
+  const lock = mutexLock();
+  const [a, b] = await Promise.all([
+    migrateLegacyMemory({ memories, storage, key: LEGACY_KEY, lock }),
+    migrateLegacyMemory({ memories, storage, key: LEGACY_KEY, lock }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), ["empty", "migrated"]);
+  assert.equal((await memories.list()).length, 2);
+  assert.equal(storage.getItem(LEGACY_KEY), null);
+});
+
+test("P1-04 migration failure then retry: source intact, no duplicates", async () => {
+  const memories = await persistentMemories();
+  const storage = fakeLocalStorage({ [LEGACY_KEY]: "หนึ่ง\nสอง" });
+  const realMigrate = memories.migrateLegacy.bind(memories);
+  let fail = true;
+  memories.migrateLegacy = async (text, opts) => {
+    if (fail) { fail = false; throw new Error("injected migration failure"); }
+    return realMigrate(text, opts);
+  };
+  await assert.rejects(migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() }), /injected/);
+  assert.equal(storage.getItem(LEGACY_KEY), "หนึ่ง\nสอง", "source kept after failure");
+  const retry = await migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  assert.equal(retry.status, "migrated");
+  assert.equal((await memories.list()).length, 2);
+});
+
+test("P1-04 reload during migration (crash before source delete): retry idempotent", async () => {
+  const memories = await persistentMemories();
+  const storage = fakeLocalStorage({ [LEGACY_KEY]: "หนึ่ง\nสอง" });
+  // Crash window: records written, source not yet deleted.
+  await memories.migrateLegacy("หนึ่ง\nสอง", { confirmed: true });
+  const result = await migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  assert.equal(result.status, "migrated");
+  assert.equal((await memories.list()).length, 2, "no duplicates after reload retry");
+  assert.equal(storage.getItem(LEGACY_KEY), null);
+});
+
+test("P1-04 migration never overwrites a memory the user edited", async () => {
+  const memories = await persistentMemories();
+  const storage = fakeLocalStorage({ [LEGACY_KEY]: "ชื่อเดิม" });
+  await migrateLegacyMemory({ memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  const [row] = await memories.list();
+  await memories.update(row.id, "ชื่อที่ผู้ใช้แก้แล้ว");
+  storage.setItem(LEGACY_KEY, "ชื่อเดิม"); // legacy reappears (other tab / restore)
+  const result = await migrateLegacyMemory(
+    { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
+  assert.equal(result.status, "conflict");
+  assert.equal((await memories.list())[0].text, "ชื่อที่ผู้ใช้แก้แล้ว", "edited memory kept");
+  assert.equal(storage.getItem(LEGACY_KEY), "ชื่อเดิม", "source kept on conflict");
+});

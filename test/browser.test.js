@@ -75,7 +75,24 @@ window.fetch = async (url, opts = {}) => {
       return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
     }
     const system = data.messages[0].content;
-    const delta = last.content?.includes("จำไว้ว่า") ? { content: "จำแล้ว" }
+    const userText = typeof last.content === "string" ? last.content : "";
+    const offered = (data.tools || []).map(t => t.function?.name);
+    window.__lastTools = offered;
+    const call = (name, args) => ({ tool_calls: [{ index: 0, id: "m" + window.__gatewayBodies.length,
+      function: { name, arguments: JSON.stringify(args) } }] });
+    let delta2 = null;
+    if (last.role === "tool" && data.messages.some(m => m.role === "tool" &&
+        String(m.content).match(/ความจำ/))) delta2 = { content: "รับทราบข้อมูลแล้ว" };
+    else if (userText.includes("AUTOLEARN_SAVE"))
+      delta2 = offered.includes("memory_save")
+        ? call("memory_save", { fact: "ผู้ใช้ชื่อไซเดียร์ และชอบให้ตอบเป็นภาษาไทย", category: "profile" })
+        : { content: "ไม่มีเครื่องมือความจำ" };
+    else if (userText.includes("AUTOLEARN_FORGET"))
+      delta2 = offered.includes("memory_forget") ? call("memory_forget", { query_or_id: "ไซเดียร์" })
+        : { content: "ไม่มีเครื่องมือความจำ" };
+    else if (userText.includes("AUTOLEARN_SECRET"))
+      delta2 = call("memory_save", { fact: "API key ของฉันคือ abc123XYZ789" });
+    const delta = delta2 ? delta2 : last.content?.includes("จำไว้ว่า") ? { content: "จำแล้ว" }
       : last.content?.includes("ฉันชื่ออะไร")
         ? { content: system.includes("ไซเดียร์") && system.includes("เวลาไทย")
             ? "คุณชื่อไซเดียร์ ใช้เวลาไทย" : "ไม่ทราบ" }
@@ -214,7 +231,9 @@ test("acceptance: confirmed memory survives reload/new room, deleted memory not 
       'จำไว้ว่าฉันชื่อไซเดียร์ และใช้เวลาไทยในการทำรายงาน';
     document.getElementById('composer').requestSubmit();`);
   await waitFor(`document.body.innerText.includes('จำแล้ว')`, "memory saved");
-  assert.match(await evaluate("window.__confirmTexts.at(-1)"), /บันทึกความจำนี้ไหม/);
+  // Auto-learning is ON by default: "จำไว้ว่า" is saved without a confirmation popup.
+  assert.equal(await evaluate("window.__confirmTexts.some(t => t.includes('บันทึกความจำนี้ไหม'))"), false);
+  await waitFor(`document.getElementById('memoryList').textContent.includes('เรียนรู้อัตโนมัติ')`, "auto badge");
   // close/reopen (reload) + new room
   await send("Page.reload");
   await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload");
@@ -229,7 +248,7 @@ test("acceptance: confirmed memory survives reload/new room, deleted memory not 
   await evaluate(`document.getElementById('toggleSettings').click();
     [...document.querySelectorAll('#memoryList button')]
       .find(b => b.textContent === 'ลบความจำ').click();`);
-  await waitFor(`!document.getElementById('memoryList').innerText.includes('ไซเดียร์')`, "deleted");
+  await waitFor(`!document.getElementById('memoryList').textContent.includes('ไซเดียร์')`, "deleted");
   await evaluate(`document.getElementById('newSession').click();`);
   await new Promise(r => setTimeout(r, 500));
   await evaluate(`document.getElementById('input').value = 'ฉันชื่ออะไร และใช้เวลาโซนไหน';
@@ -788,4 +807,85 @@ test("chat history persists across page reload by default; new chat + opt-out re
   await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload opted out 2");
   await new Promise(r => setTimeout(r, 600));
   assert.equal(await evaluate("document.querySelectorAll('#chat .msg').length"), 0, "opt-out: new messages not kept");
+});
+
+test("auto-learning memory: tool save without popup, live indicator, badge, next-turn prompt, toggle off",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Page.navigate", { url: base });
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "load");
+  await evaluate(`(() => {
+    localStorage.setItem('sydear-agent.gateway-key', 'mock-key');
+    window.__confirmResult = false;
+  })()`);
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload");
+  await evaluate(`window.__confirmResult = false;`);
+  // Toggle exists and is ON by default.
+  assert.equal(await evaluate("document.getElementById('autoLearnMemory').checked"), true);
+
+  const sendMsg = async text => evaluate(`document.getElementById('input').value = ${JSON.stringify(text)};
+    document.getElementById('composer').requestSubmit();`);
+  await sendMsg("AUTOLEARN_SAVE ฉันชื่อไซเดียร์");
+  await waitFor(`document.body.innerText.includes('รับทราบข้อมูลแล้ว')`, "auto save reply");
+  assert.equal(await evaluate("window.__lastTools.includes('memory_save')"), true, "memory_save offered");
+  assert.equal(await evaluate("window.__swalShown.length"), 0, "no blocking popup for auto-learned memory");
+  await waitFor(`document.getElementById('memoryIndicator').textContent.includes('1 รายการ')`, "indicator live");
+  await evaluate("document.getElementById('toggleSettings').click()");
+  await waitFor(`document.getElementById('memoryList').textContent.includes('ผู้ใช้ชื่อไซเดียร์')`, "listed");
+  assert.equal(await evaluate(
+    "[...document.querySelectorAll('#memoryList .mem-source')].map(e => e.textContent).join(',')"),
+    "เรียนรู้อัตโนมัติ");
+  await evaluate("document.getElementById('toggleSettings').click()");
+
+  // Next turn includes the auto-learned memory without a confirmation popup.
+  await sendMsg("ฉันชื่ออะไร");
+  await waitFor(`window.__gatewayBodies.length >= 3`, "next turn sent");
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal(await evaluate("window.__swalShown.length"), 0, "no unseen-memory popup next turn");
+  const systems = await evaluate("window.__gatewayBodies.map(b => b.messages[0].content)");
+  assert.ok(systems.at(-1).includes("ผู้ใช้ชื่อไซเดียร์"), "auto memory in next prompt");
+  assert.ok(systems[0].includes("Auto-learning"), "auto-learning instructions in system prompt");
+
+  // Secret rejected by the tool.
+  const before = await evaluate("window.__gatewayBodies.length");
+  await sendMsg("AUTOLEARN_SECRET");
+  await waitFor(`window.__gatewayBodies.length >= ${before + 2}`, "secret turn done");
+  assert.equal(await evaluate("document.getElementById('memoryList').textContent.includes('abc123XYZ789')"), false);
+
+  // Forget via tool.
+  await sendMsg("AUTOLEARN_FORGET ลืมชื่อฉัน");
+  await waitFor(`!document.getElementById('memoryList').textContent.includes('ผู้ใช้ชื่อไซเดียร์')`, "forgotten");
+
+  // Turn OFF auto-learning: tools not offered.
+  await evaluate(`(() => { document.getElementById('toggleSettings').click();
+    const t = document.getElementById('autoLearnMemory'); t.checked = false; t.onchange(); })()`);
+  assert.equal(await evaluate("localStorage.getItem('sydear-agent.auto-learn-memory')"), "off");
+  await send("Page.reload");
+  await waitFor(`document.querySelectorAll('#model option').length === 9`, "reload off");
+  assert.equal(await evaluate("document.getElementById('autoLearnMemory').checked"), false, "toggle persists off");
+  await evaluate("window.__confirmResult = false");
+  await sendMsg("AUTOLEARN_SAVE อีกครั้ง");
+  await waitFor(`document.body.innerText.includes('ไม่มีเครื่องมือความจำ')`, "tools hidden when off");
+  assert.equal(await evaluate("window.__lastTools.includes('memory_save') || window.__lastTools.includes('memory_forget')"), false);
+
+  // Manual add / delete still works with auto-learning off.
+  await evaluate(`(() => { document.getElementById('toggleSettings').click();
+    document.getElementById('newMemory').value = 'ชอบกาแฟดำ';
+    document.getElementById('addMemory').click(); })()`);
+  await waitFor(`document.getElementById('memoryList').textContent.includes('ชอบกาแฟดำ')`, "manual added");
+  assert.equal(await evaluate(
+    "[...document.querySelectorAll('#memoryList .mem-source')].map(e => e.textContent).join(',')"), "ตั้งค่าเอง");
+  await evaluate(`window.__confirmResult = true;
+    [...document.querySelectorAll('#memoryList button')].find(b => b.textContent === 'ลบความจำ').click();`);
+  await waitFor(`!document.getElementById('memoryList').textContent.includes('ชอบกาแฟดำ')`, "manual deleted");
 });

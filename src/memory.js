@@ -1,7 +1,11 @@
-// Long-term memory (Stage 2.3, hardened in Stage 2.4). User-confirmed
-// only: nothing is saved autonomously. Memories are owner-scoped, can be
+// Long-term memory (Stage 2.3, hardened in Stage 2.4). Manual memories
+// are user-confirmed; Auto-learning (opt-out in Settings, default ON)
+// lets the assistant save durable facts via local memory tools, which
+// are marked source "auto" and strictly reject secrets. Memories are owner-scoped, can be
 // toggled per item, and only relevant enabled memories in the requested
 // scope are injected into model context.
+
+import { containsSecret } from "./secrets.js";
 
 const newId = () => globalThis.crypto?.randomUUID?.() ||
   `mem-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -25,12 +29,48 @@ export function createMemoryManager(store, { owner }) {
     // Whether records survive reload/restart. Callers must not delete a
     // migration source while this is false (RAM fallback).
     persistent: Boolean(store.persistent),
-    async add(text, { scope = "personal", source = "user", confirmed = false, id } = {}) {
+    async add(text, { scope = "personal", source = "user", confirmed = false, id, category } = {}) {
       if (!confirmed) throw new Error("ต้องให้ผู้ใช้ยืนยันก่อนบันทึกความจำ");
       const clean = String(text || "").trim().slice(0, 2000);
       if (!clean) throw new Error("ความจำว่างเปล่า");
       return store.put("memories", owner, id || newId(),
-        { text: clean, scope, source, enabled: true, createdAt: Date.now() });
+        { text: clean, scope, source, enabled: true, createdAt: Date.now(),
+          ...(typeof category === "string" && category ? { category } : {}) });
+    },
+    // Auto-learning save: confirmed implicitly by the Auto-learning
+    // setting. Deduped, length/total capped, secrets rejected.
+    async saveAuto(fact, { category } = {}) {
+      const clean = String(fact ?? "").replace(/\s+/g, " ").trim();
+      if (!clean) return { status: "rejected", reason: "ข้อความว่างเปล่า" };
+      if (clean.length > AUTO_MEMORY_MAX_CHARS)
+        return { status: "rejected", reason: `ข้อความยาวเกิน ${AUTO_MEMORY_MAX_CHARS} ตัวอักษร` };
+      if (looksLikeSecret(clean) || looksLikeSecret(category))
+        return { status: "rejected", reason: "ข้อมูลอาจเป็นรหัสผ่านหรือข้อมูลลับ ระบบไม่บันทึก" };
+      const rows = await manager.list();
+      const key = normalizeFact(clean);
+      const dup = rows.find(m => normalizeFact(m.text) === key);
+      if (dup) return { status: "duplicate", record: dup };
+      if (rows.length >= AUTO_MEMORY_MAX_ITEMS)
+        return { status: "rejected", reason: `ความจำครบ ${AUTO_MEMORY_MAX_ITEMS} รายการแล้ว กรุณาลบรายการเก่าในหน้าตั้งค่า` };
+      const cat = typeof category === "string" ? category.trim().slice(0, 40) : "";
+      const record = await manager.add(clean, { confirmed: true, source: "auto",
+        ...(cat ? { category: cat } : {}) });
+      return { status: "saved", record };
+    },
+    // Forget by exact id, exact text, or a substring matching exactly
+    // one memory. Ambiguous matches remove nothing.
+    async forgetAuto(queryOrId) {
+      const q = String(queryOrId ?? "").trim();
+      if (!q) return { status: "rejected", reason: "ไม่ได้ระบุความจำที่ต้องการลบ" };
+      const rows = await manager.list();
+      let targets = rows.filter(m => m.id === q);
+      if (!targets.length) targets = rows.filter(m => normalizeFact(m.text) === normalizeFact(q));
+      if (!targets.length) targets = rows.filter(m => normalizeFact(m.text).includes(normalizeFact(q)));
+      if (!targets.length) return { status: "not_found", reason: "ไม่พบความจำที่ตรงกัน" };
+      if (targets.length > 1) return { status: "ambiguous",
+        reason: "พบความจำที่ตรงกันหลายรายการ โปรดระบุให้เจาะจงขึ้น: " + targets.map(m => m.text).join(" | ") };
+      await manager.remove(targets[0].id);
+      return { status: "removed", removed: targets };
     },
     async list() {
       const rows = await store.list("memories", owner);
@@ -232,6 +272,94 @@ export function createMemoryManager(store, { owner }) {
     },
   };
   return manager;
+}
+
+// ---------- Auto-learning memory ----------
+export const AUTO_MEMORY_MAX_CHARS = 240;
+export const AUTO_MEMORY_MAX_ITEMS = 50;
+export const AUTO_LEARN_KEY = "sydear-agent.auto-learn-memory";
+
+// Default ON: only an explicit "off" disables auto-learning.
+export function autoLearnEnabled(storage) {
+  try { return storage?.getItem(AUTO_LEARN_KEY) !== "off"; }
+  catch { return true; }
+}
+
+const normalizeFact = text => String(text || "").normalize("NFKC").toLowerCase()
+  .replace(/[\s\u200b]+/g, " ").replace(/[.!?。]+$/g, "").trim();
+
+// Secret guard for auto-learned facts: API keys / tokens (shared
+// patterns), passwords, private keys, card numbers, and long
+// high-entropy tokens. Auto-learning must never persist these.
+const SECRET_TEXT = [
+  /(?:api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|token|secret|password|passwd|pwd|รหัสผ่าน|รหัสลับ|โทเค็น|คีย์)\s*(?:คือ|is|[:=])?\s*["']?[A-Za-z0-9_\-+=\/.]{6,}/i,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\b(?:ghp|gho|ghu|github_pat|xox[abpr]|AIza|ya29)[_\-]?[A-Za-z0-9_\-]{10,}/,
+  /\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/,
+];
+const SECRET_WORDS = /api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|token|secret|password|passwd|รหัสผ่าน|รหัสลับ|โทเค็น/i;
+const SECRET_WORDS_G = /api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|token|secret|password|passwd|รหัสผ่าน|รหัสลับ|โทเค็น/gi;
+
+export function looksLikeSecret(text, extras = []) {
+  const raw = String(text || "");
+  if (containsSecret(raw, extras)) return true;
+  if (SECRET_TEXT.some(re => re.test(raw))) return true;
+  // Mentions a credential AND carries a credential-looking value.
+  if (SECRET_WORDS.test(raw) && /[A-Za-z0-9_\-+=\/.]{6,}/.test(raw.replace(SECRET_WORDS_G, " "))) return true;
+  // Card-like digit runs (13–19 digits, allowing spaces/dashes).
+  for (const m of raw.matchAll(/\d(?:[ \-]?\d){12,18}/g)) {
+    const digits = m[0].replace(/\D/g, "");
+    if (digits.length >= 13 && digits.length <= 19) return true;
+  }
+  // Long random-looking tokens mixing letters and digits.
+  for (const m of raw.matchAll(/[A-Za-z0-9_\-]{24,}/g)) {
+    if (/[A-Za-z]/.test(m[0]) && /\d/.test(m[0])) return true;
+  }
+  return false;
+}
+
+export const AUTO_MEMORY_PROMPT =
+  "\nการเรียนรู้อัตโนมัติ (Auto-learning) เปิดอยู่: เมื่อผู้ใช้แจ้งข้อมูลส่วนตัวที่ควรจดจำระยะยาว " +
+  "เช่น ชื่อ อาชีพหรือบทบาท ภาษาและน้ำเสียงที่ต้องการ เขตเวลา โปรเจกต์ที่กำลังทำ " +
+  "หรือคำสั่งประจำ เช่น \"ต่อไปให้...\" หรือ \"จำไว้ว่า...\" ให้เรียก memory_save เพื่อบันทึกเป็นข้อความสั้น กระชับ " +
+  "แล้วตอบผู้ใช้ต่อได้ตามปกติโดยไม่ต้องถามยืนยันหรือกล่าวถึงการบันทึกซ้ำ ๆ " +
+  "ห้ามบันทึกข้อมูลชั่วคราวในบทสนทนา รหัสผ่าน API key โทเค็น หรือข้อมูลลับทุกชนิด " +
+  "เมื่อผู้ใช้ขอให้ลืม หรือแก้ไขข้อมูลเดิมที่บันทึกไว้ ให้เรียก memory_forget (และเรียก memory_save สำหรับข้อมูลใหม่ที่ถูกต้อง)";
+
+// Registers the local memory tools. Callers register them only while
+// Auto-learning is ON. `hooks.onSaved(record)` / `hooks.onForgotten(rows)`
+// let the UI refresh and mark the change as trusted (same tab).
+export function registerMemoryTools(registry, memories, hooks = {}) {
+  registry.register("memory_save", {
+    name: "memory_save",
+    description: "บันทึกข้อมูลสำคัญระยะยาวเกี่ยวกับผู้ใช้ลงความจำ (เช่น ชื่อ ความชอบ สไตล์งาน คำสั่งประจำ) ห้ามบันทึกรหัสผ่านหรือข้อมูลลับ",
+    parameters: { type: "object", properties: {
+      fact: { type: "string", description: "ข้อความสั้นที่ควรจดจำ ไม่เกิน 240 ตัวอักษร" },
+      category: { type: "string", description: "หมวดหมู่ เช่น profile, preference, project, instruction" },
+    }, required: ["fact"], additionalProperties: false },
+  }, async ({ fact, category } = {}) => {
+    const result = await memories.saveAuto(fact, { category });
+    if (result.status === "saved") {
+      await hooks.onSaved?.(result.record);
+      return "บันทึกความจำแล้ว: " + result.record.text;
+    }
+    if (result.status === "duplicate") return "มีข้อมูลนี้อยู่ในความจำแล้ว ไม่ต้องบันทึกซ้ำ";
+    return "ไม่ได้บันทึกความจำ: " + result.reason;
+  });
+  registry.register("memory_forget", {
+    name: "memory_forget",
+    description: "ลบความจำที่ล้าสมัยหรือผู้ใช้ขอให้ลืม โดยระบุรหัสความจำหรือข้อความบางส่วน",
+    parameters: { type: "object", properties: {
+      query_or_id: { type: "string", description: "รหัสความจำ หรือข้อความบางส่วนของความจำที่ต้องการลบ" },
+    }, required: ["query_or_id"], additionalProperties: false },
+  }, async ({ query_or_id } = {}) => {
+    const result = await memories.forgetAuto(query_or_id);
+    if (result.status === "removed") {
+      await hooks.onForgotten?.(result.removed);
+      return "ลบความจำแล้ว: " + result.removed.map(m => m.text).join(" | ");
+    }
+    return "ไม่ได้ลบความจำ: " + result.reason;
+  });
 }
 
 export function memoryCandidate(text) {

@@ -1342,3 +1342,250 @@ test("browser E2E: Core mode Skills Library (/slug chat injection, toggle, delet
   assert.equal(runtime.store.listSkills("local-owner").length, 0);
   assert.equal(runtime.store.listVaultItems("local-owner").length, 0);
 });
+
+
+test("browser E2E: Core mode background jobs (dispatch, badge, complete, cancel, delete) and Connector Hub with Draft-and-Confirm cards", { skip: !chromeBin }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-jobs-connectors-"));
+  const gateRelease = [];
+  const jobSignals = [];
+  const outgoing = [];
+  const gatewayBodies = [];
+  const SLACK_SECRET = "https://hooks.slack.com/services/T0E2E/B0E2E/E2ESECRETWEBHOOKTOKEN77";
+
+  const gwServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    let body = {};
+    try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {}
+    gatewayBodies.push(body);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const sawTool = (body.messages || []).some(m => m.role === "tool");
+    const hasDraftTool = (body.tools || []).some(x => x.function?.name === "connector_draft");
+    if (!sawTool && hasDraftTool) {
+      res.write("data: " + JSON.stringify({ choices: [{ delta: { tool_calls: [{
+        index: 0, id: "call_draft_1", function: {
+          name: "connector_draft",
+          arguments: JSON.stringify({ connector: "ช่อง Slack ทดสอบ", title: "ร่างโดยผู้ช่วย", body: "ข้อความที่ผู้ช่วยเตรียมให้" }),
+        },
+      }] }, finish_reason: "tool_calls" }] }) + "\n\n");
+    } else {
+      res.write("data: " + JSON.stringify({ choices: [{ delta: { content: "เตรียมฉบับร่างให้แล้ว กรุณาตรวจสอบก่อนส่ง" }, finish_reason: "stop" }] }) + "\n\n");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  const gwPort = await new Promise(resolve => gwServer.listen(0, "127.0.0.1", () => resolve(gwServer.address().port)));
+
+  const runtime = await createCoreRuntime({
+    env: {
+      SYDEAR_CORE_AUTH_MODE: "local",
+      SYDEAR_CORE_MASTER_KEY: "66".repeat(32),
+      SYDEAR_GATEWAY_INTERNAL_URL: `http://127.0.0.1:${gwPort}`,
+    },
+    dbPath: join(dir, "core.db"),
+    startRoutines: false,
+    log: { warn() {}, error() {} },
+    // ZERO LLM credits / ZERO live network: jobs and connector sends are mocked.
+    jobRunPrompt: ({ job, signal }) => new Promise((resolve, reject) => {
+      jobSignals.push({ prompt: job.prompt, signal });
+      signal.addEventListener("abort", () => reject(new Error("aborted")));
+      if (job.prompt.startsWith("ค้าง")) return; // only cancel ends it
+      gateRelease.push(() => resolve({ text: "ผลลัพธ์งานเบื้องหลัง: " + job.prompt }));
+    }),
+    connectorFetchImpl: async (url, init) => {
+      outgoing.push({ url: String(url), body: JSON.parse(init.body) });
+      return new Response("ok", { status: 200 });
+    },
+    connectorLookup: async () => ["93.184.216.34"],
+  });
+  runtime.store.saveSydearKey("local-owner", "sk-syd-browser-phase4-mock-key-0001");
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const coreBase = `http://127.0.0.1:${corePort}`;
+
+  const profile = mkdtempSync(join(tmpdir(), "sydear-chrome-phase4-"));
+  const chrome = spawn(chromeBin, [
+    "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+
+  t.after(async () => {
+    chrome.kill("SIGKILL");
+    await runtime.close();
+    await new Promise(resolve => gwServer.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let err = "";
+    const timer = setTimeout(() => reject(new Error("chrome timeout: " + err)), 15_000);
+    chrome.stderr.on("data", chunk => {
+      err += chunk;
+      const m = err.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+  });
+  const listUrl = wsUrl.replace(/^ws:/, "http:").replace(/\/devtools\/browser\/.*$/, "/json/list");
+  let pageWs = "";
+  for (let i = 0; i < 50 && !pageWs; i++) {
+    const pages = await (await fetch(listUrl)).json();
+    pageWs = pages.find(x => x.type === "page")?.webSocketDebuggerUrl || "";
+    if (!pageWs) await new Promise(r => setTimeout(r, 50));
+  }
+  assert.ok(pageWs, "page target available");
+  const ws = new WebSocket(pageWs);
+  await new Promise(resolve => ws.addEventListener("open", resolve));
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener("message", ev => {
+    const msg = JSON.parse(ev.data);
+    if (pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async expression => {
+    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + " " + JSON.stringify(r.exceptionDetails.exception));
+    return r.result.value;
+  };
+  const waitFor = async (expression, label, timeoutMs = 12_000) => {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (await evaluate(expression)) return;
+      await new Promise(r => setTimeout(r, 80));
+    }
+    throw new Error("timeout waiting for: " + label);
+  };
+  const clickButton = (selector, text) =>
+    evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find(b => b.textContent.trim() === ${JSON.stringify(text)}).click()`);
+
+  await send("Page.enable");
+  await send("Page.navigate", { url: coreBase + "/" });
+  await waitFor("document.body?.classList?.contains('core-mode') && document.body?.dataset?.appReady === '1'", "core mode active");
+  assert.ok(await evaluate("document.getElementById('jobsBadge').hidden"), "no active jobs -> header badge hidden");
+
+  // ---- Background jobs ----
+  await evaluate(`(() => {
+    document.getElementById('toggleSettings').click();
+    document.getElementById('jobsPanel').open = true;
+    document.getElementById('connectorsPanel').open = true;
+    document.getElementById('draftsPanel').open = true;
+    document.getElementById('jobTitle').value = 'สรุปข่าวเบื้องหลัง';
+    document.getElementById('jobPrompt').value = 'ช่วยสรุปข่าววันนี้';
+    document.getElementById('startJobBtn').click();
+  })()`);
+  await waitFor("document.getElementById('jobList')?.innerText?.includes('สรุปข่าวเบื้องหลัง')", "job listed");
+  await waitFor("document.querySelector('#jobList [data-job-status=running], #jobList [data-job-status=queued]')", "job active");
+  await waitFor("!document.getElementById('jobsBadge').hidden && document.getElementById('jobsBadgeCount').textContent === '1'", "header badge counts 1 active job");
+  assert.ok(await evaluate("document.getElementById('jobList').innerText.includes('กำลังทำงาน')"));
+  // The chat stays usable: the composer is not locked while the job runs.
+  assert.equal(await evaluate("document.getElementById('input').disabled"), false);
+
+  const gateEnd = Date.now() + 5000;
+  while (!gateRelease.length && Date.now() < gateEnd) await new Promise(r => setTimeout(r, 50));
+  assert.equal(gateRelease.length, 1, "job started on the server");
+  gateRelease[0]();
+  await waitFor("document.querySelector('#jobList [data-job-status=done]')", "job finished (polling)", 15_000);
+  assert.ok(await evaluate("document.getElementById('jobList').innerText.includes('เสร็จแล้ว')"));
+  await waitFor("document.getElementById('jobsBadge').hidden", "badge hides when 0 active");
+  const doneJob = runtime.store.listJobs("local-owner")[0];
+  assert.equal(doneJob.status, "done");
+  assert.equal(runtime.store.getSession("local-owner", "job-" + doneJob.id).title, "งานเบื้องหลัง: สรุปข่าวเบื้องหลัง");
+
+  // View result in a SweetAlert2 modal.
+  await clickButton("#jobList button", "ดูผลลัพธ์");
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('ผลลัพธ์งานเบื้องหลัง: ช่วยสรุปข่าววันนี้')", "result modal");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.querySelector('.swal2-popup')", "result modal closed");
+
+  // Cancel a running job.
+  await evaluate(`(() => {
+    document.getElementById('jobTitle').value = 'งานที่ต้องยกเลิก';
+    document.getElementById('jobPrompt').value = 'ค้างไว้ก่อน';
+    document.getElementById('startJobBtn').click();
+  })()`);
+  await waitFor("document.querySelector('#jobList [data-job-status=running]')", "second job running");
+  await clickButton("#jobList [data-job-status=running] button", "ยกเลิก");
+  await waitFor("document.querySelector('#jobList [data-job-status=canceled]')", "job canceled");
+  assert.equal(jobSignals.find(s => s.prompt.startsWith("ค้าง")).signal.aborted, true, "AbortController fired");
+  assert.ok(await evaluate("document.getElementById('jobList').innerText.includes('ยกเลิกแล้ว')"));
+  // Delete the canceled job through a SweetAlert2 confirmation.
+  await clickButton("#jobList [data-job-status=canceled] button", "ลบ");
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('ลบงานเบื้องหลังนี้?')", "job delete confirm");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("!document.querySelector('#jobList [data-job-status=canceled]')", "canceled job deleted");
+
+  // ---- Connector Hub ----
+  await evaluate(`(() => {
+    document.getElementById('connectorType').value = 'slack_webhook';
+    document.getElementById('connectorType').dispatchEvent(new Event('change'));
+    document.getElementById('connectorName').value = 'ช่อง Slack ทดสอบ';
+    document.getElementById('connectorSecret').value = '${SLACK_SECRET}';
+    document.getElementById('saveConnectorBtn').click();
+  })()`);
+  await waitFor("document.getElementById('connectorList')?.innerText?.includes('ช่อง Slack ทดสอบ')", "connector listed");
+  assert.ok(await evaluate("document.getElementById('connectorList').innerText.includes('hooks.slack.com')"), "masked hint shows host");
+  assert.ok(!(await evaluate("document.body.innerText.includes('E2ESECRETWEBHOOKTOKEN77')")), "secret not in DOM");
+  assert.ok(!(await evaluate("JSON.stringify(localStorage).includes('E2ESECRETWEBHOOKTOKEN77')")), "secret not in localStorage");
+  assert.equal(await evaluate("document.getElementById('connectorSecret').value"), "", "secret input cleared");
+  await waitFor("[...document.querySelectorAll('#draftConnector option')].some(o => o.value)", "draft connector option available");
+
+  // ---- Draft-and-Confirm ----
+  await evaluate(`(() => {
+    document.getElementById('draftTitle').value = 'ประกาศถึงทีม';
+    document.getElementById('draftRecipient').value = '#general';
+    document.getElementById('draftBody').value = 'ประชุมพรุ่งนี้ 10:00 น. ห้องใหญ่';
+    document.getElementById('createDraftBtn').click();
+  })()`);
+  await waitFor("document.querySelector('#draftList [data-draft-status=pending]')", "pending draft card");
+  const cardText = await evaluate("document.querySelector('#draftList [data-draft-status=pending]').innerText");
+  for (const need of ["ช่อง Slack ทดสอบ", "#general", "ประกาศถึงทีม", "ประชุมพรุ่งนี้ 10:00 น. ห้องใหญ่", "ยืนยันส่งจริง", "ยกเลิกฉบับร่าง"])
+    assert.ok(cardText.includes(need), "draft card shows " + need);
+  assert.equal(outgoing.length, 0, "creating a draft must NOT send anything");
+  assert.ok(await evaluate("!document.getElementById('draftsBadge').hidden && document.getElementById('draftsBadgeCount').textContent === '1'"));
+
+  // Confirm via SweetAlert2 -> exactly one outgoing Slack request.
+  await clickButton("#draftList button", "ยืนยันส่งจริง");
+  await waitFor("document.querySelector('.swal2-popup')?.innerText?.includes('ยืนยันส่งจริงหรือไม่?') && document.querySelector('.swal2-popup').innerText.includes('ประชุมพรุ่งนี้ 10:00 น. ห้องใหญ่')", "send confirmation shows full body");
+  assert.equal(outgoing.length, 0, "still nothing sent before the confirm click");
+  await evaluate("document.querySelector('.swal2-confirm').click()");
+  await waitFor("document.querySelector('#draftList [data-draft-status=sent]')", "draft sent");
+  assert.equal(outgoing.length, 1);
+  assert.equal(outgoing[0].url, SLACK_SECRET);
+  assert.deepEqual(outgoing[0].body, { text: "ประกาศถึงทีม\nประชุมพรุ่งนี้ 10:00 น. ห้องใหญ่" });
+  assert.ok(await evaluate("document.getElementById('draftsBadge').hidden"), "no pending drafts left");
+
+  // Discard a second draft: never sent.
+  await evaluate(`(() => {
+    document.getElementById('draftBody').value = 'ร่างที่จะยกเลิก';
+    document.getElementById('createDraftBtn').click();
+  })()`);
+  await waitFor("document.querySelector('#draftList [data-draft-status=pending]')", "second pending draft");
+  await clickButton("#draftList button", "ยกเลิกฉบับร่าง");
+  await waitFor("document.querySelector('#draftList [data-draft-status=discarded]')", "draft discarded");
+  assert.equal(outgoing.length, 1, "discard sends nothing");
+
+  // ---- Assistant-drafted card: the chat tool only prepares a pending draft ----
+  await evaluate("document.getElementById('toggleSettings').click()");
+  await evaluate(`(() => {
+    document.getElementById('input').value = 'ช่วยร่างข้อความประกาศไปที่ Slack หน่อย';
+    document.getElementById('composer').requestSubmit();
+  })()`);
+  await waitFor("document.getElementById('chat')?.innerText?.includes('เตรียมฉบับร่างให้แล้ว กรุณาตรวจสอบก่อนส่ง')", "assistant replied after tool call");
+  assert.ok(gatewayBodies.some(b => (b.tools || []).some(x => x.function?.name === "connector_draft")), "connector_draft tool offered");
+  const assistantDrafts = runtime.store.listDrafts("local-owner").filter(d => d.body === "ข้อความที่ผู้ช่วยเตรียมให้");
+  assert.equal(assistantDrafts.length, 1);
+  assert.equal(assistantDrafts[0].status, "pending", "assistant draft awaits the user");
+  assert.equal(outgoing.length, 1, "assistant can never send on its own");
+  await waitFor("!document.getElementById('draftsBadge').hidden", "pending draft badge for assistant draft");
+});

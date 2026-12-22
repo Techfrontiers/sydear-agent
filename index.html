@@ -325,6 +325,29 @@
   .vault-reveal-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#4B5563}
   .vault-reveal-val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;word-break:break-all;background:#fff;border:1px solid #E5E7EB;border-radius:6px;padding:6px 8px;color:#111827}
   .vault-copy-btn{font-size:11.5px;padding:3px 9px;border-radius:8px;border:1px solid #D1D5DB;background:#fff;color:#374151;cursor:pointer}
+  .job-badge-btn{position:relative;gap:6px}
+  .job-badge-btn[hidden]{display:none !important}
+  .job-badge-btn .jobs-count{min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#6D28D9;color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+  .job-badge-btn .jobs-count.amber{background:#D97706}
+  .job-badge-btn.busy svg{animation:jobspin 1.4s linear infinite}
+  @keyframes jobspin{to{transform:rotate(360deg)}}
+  .job-badge.running{background:#EEF2FF;color:#4338CA;border-color:#C7D2FE}
+  .job-result-wrap{text-align:left;display:grid;gap:8px;max-height:55vh;overflow-y:auto}
+  .job-result-text{white-space:pre-wrap;word-break:break-word;font-size:13px;background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;padding:8px 10px}
+  .connector-type-badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;background:#ECFEFF;color:#0E7490;border:1px solid #A5F3FC}
+  .draft-card{border:1px solid var(--border);border-radius:12px;padding:12px;background:#fff;display:grid;gap:8px}
+  .draft-card.pending{border:2px solid #F59E0B;background:#FFFBEB;box-shadow:0 2px 10px rgba(217,119,6,.12)}
+  .draft-card.sent{background:#F0FDF4;border-color:#BBF7D0}
+  .draft-card.discarded{background:#F3F4F6;opacity:.75}
+  .draft-card.error{background:#FEF2F2;border-color:#FECACA}
+  .draft-target{font-size:13px;font-weight:700;color:var(--text)}
+  .draft-field{font-size:12.5px;color:var(--muted)}
+  .draft-field b{color:var(--text)}
+  .draft-body{white-space:pre-wrap;word-break:break-word;font-size:13.5px;background:#fff;border:1px solid #E5E7EB;border-radius:8px;padding:8px 10px;color:#111827}
+  .draft-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .draft-actions .confirm-send{background:#B45309;color:#fff;border-color:#B45309;font-weight:700;font-size:13.5px;padding:8px 14px}
+  .draft-result{font-size:12.5px;color:#047857;word-break:break-word}
+  .draft-error{font-size:12.5px;color:#B91C1C;word-break:break-word}
   body.core-mode .static-only{display:none}
   body.core-unauth #composer, body.core-unauth #settings{opacity:.55;pointer-events:none}
 
@@ -454,6 +477,14 @@
     <div class="spacer"></div>
     <div class="topbar-actions">
       <span id="memberBadge" class="core-only"></span>
+      <button class="ghost core-only job-badge-btn" id="jobsBadge" type="button" hidden aria-label="งานเบื้องหลังที่กำลังทำงาน">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
+        <span class="lbl">งานเบื้องหลัง</span><span class="jobs-count" id="jobsBadgeCount">0</span>
+      </button>
+      <button class="ghost core-only job-badge-btn" id="draftsBadge" type="button" hidden aria-label="ฉบับร่างรอการยืนยัน">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v13H7l-3 3z"/></svg>
+        <span class="lbl">ฉบับร่าง</span><span class="jobs-count amber" id="draftsBadgeCount">0</span>
+      </button>
       <button class="ghost" id="toggleSettings" type="button" aria-haspopup="dialog" aria-controls="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
         <span class="lbl">ตั้งค่า</span>
@@ -678,6 +709,69 @@
       </div>
       <div><span class="pill" id="vaultStatus" role="status">พร้อมจัดเก็บข้อมูลแบบเข้ารหัส</span></div>
       <div id="vaultList" class="routine-list"></div>
+    </div>
+  </div></details>
+
+  <details class="card" id="jobsPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></span><span class="ttl">งานเบื้องหลัง (Background Tasks)<small>สั่งงานที่ใช้เวลานานให้ผู้ช่วย AI ทำเบื้องหลัง ขณะที่ท่านสนทนาต่อได้</small></span></summary>
+  <div class="card-body">
+    <p id="jobsOfflineNote" class="static-only">งานเบื้องหลังจำเป็นต้องเข้าสู่ระบบผ่านเซิร์ฟเวอร์ เพื่อให้งานทำงานต่อเนื่องได้แม้ปิดหน้าเว็บ</p>
+    <div class="core-only routine-form" id="jobForm">
+      <p class="sync-note" role="status">ทำงานพร้อมกันได้สูงสุด 3 งาน เมื่อเสร็จแล้วผลลัพธ์จะถูกบันทึกเป็นห้องสนทนา "งานเบื้องหลัง" ที่ซิงค์ข้ามอุปกรณ์</p>
+      <input id="jobTitle" type="text" maxlength="120" aria-label="ชื่องานเบื้องหลัง" placeholder="ชื่องาน (ไม่บังคับ) เช่น สรุปรายงานประจำสัปดาห์">
+      <textarea id="jobPrompt" maxlength="8000" rows="3" aria-label="คำสั่งงานเบื้องหลัง" placeholder="ระบุคำสั่งที่ต้องการให้ผู้ช่วย AI ทำเบื้องหลัง"></textarea>
+      <div class="row">
+        <button id="startJobBtn" type="button">ส่งทำงานเบื้องหลัง</button>
+      </div>
+      <div><span class="pill" id="jobStatus" role="status">พร้อมรับงานเบื้องหลัง</span></div>
+      <div id="jobList" class="routine-list"></div>
+    </div>
+  </div></details>
+
+  <details class="card" id="connectorsPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></span><span class="ttl">ศูนย์เชื่อมต่อบริการ (Connectors)<small>เชื่อม GitHub, Slack, Discord หรือ Webhook โดยเข้ารหัสคีย์ไว้บนเซิร์ฟเวอร์</small></span></summary>
+  <div class="card-body">
+    <p id="connectorsOfflineNote" class="static-only">ศูนย์เชื่อมต่อบริการจำเป็นต้องเข้าสู่ระบบผ่านเซิร์ฟเวอร์ เพื่อเก็บคีย์และข้อมูลลับอย่างปลอดภัย</p>
+    <div class="core-only routine-form" id="connectorForm">
+      <p class="sync-note" role="status">โทเคนและ Webhook URL จะถูกเข้ารหัส AES-256-GCM บนเซิร์ฟเวอร์ และไม่ถูกส่งกลับมาแสดงอีก ระบบจะไม่ส่งข้อความใดออกไปจนกว่าท่านจะกด ยืนยันส่งจริง ที่ฉบับร่างเอง</p>
+      <div class="row">
+        <select id="connectorType" aria-label="ประเภทตัวเชื่อมต่อ">
+          <option value="github">GitHub (Personal Access Token)</option>
+          <option value="slack_webhook">Slack Webhook</option>
+          <option value="discord_webhook">Discord Webhook</option>
+          <option value="webhook">Webhook ทั่วไป</option>
+        </select>
+        <input id="connectorName" type="text" maxlength="80" aria-label="ชื่อตัวเชื่อมต่อ" placeholder="ชื่อตัวเชื่อมต่อ เช่น ทีมขาย">
+      </div>
+      <p id="connectorTypeHint" class="routine-hint"></p>
+      <input id="connectorSecret" type="password" autocomplete="off" aria-label="โทเคนหรือ Webhook URL" placeholder="โทเคน หรือ Webhook URL (ซ่อนและเข้ารหัส)">
+      <input id="connectorRepo" type="text" maxlength="140" aria-label="Repository เริ่มต้น" placeholder="Repository เริ่มต้น เช่น octocat/hello-world (ไม่บังคับ)">
+      <p id="connectorEditHint" class="routine-hint" hidden>หากต้องการคงโทเคนหรือ URL เดิมไว้ ให้เว้นช่องนี้ว่างไว้แล้วกดบันทึกการแก้ไข</p>
+      <div class="row">
+        <button id="saveConnectorBtn" type="button">เพิ่มตัวเชื่อมต่อ</button>
+        <button id="cancelConnectorEditBtn" class="ghost" type="button" hidden>ยกเลิกการแก้ไข</button>
+      </div>
+      <p class="routine-hint">การล็อกอินแบบคลิกเดียวผ่าน OAuth (Google / GitHub / X) จะเพิ่มให้ภายหลัง เมื่อมี OAuth Client ID และ Client Secret ของบริการนั้น</p>
+      <div><span class="pill" id="connectorStatus" role="status">พร้อมจัดการตัวเชื่อมต่อ</span></div>
+      <div id="connectorList" class="routine-list"></div>
+    </div>
+  </div></details>
+
+  <details class="card" id="draftsPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v13H7l-3 3z"/><path d="M8 9h8M8 12h5"/></svg></span><span class="ttl">ฉบับร่างรอการยืนยัน (Draft Cards)<small>ตรวจสอบก่อนส่ง ระบบจะส่งจริงเมื่อท่านกดยืนยันเท่านั้น</small></span></summary>
+  <div class="card-body">
+    <p id="draftsOfflineNote" class="static-only">ฉบับร่างรอการยืนยันจำเป็นต้องเข้าสู่ระบบผ่านเซิร์ฟเวอร์</p>
+    <div class="core-only routine-form" id="draftForm">
+      <p class="sync-note" role="status">ผู้ช่วย AI สามารถเตรียมฉบับร่างให้ท่านได้ แต่จะไม่ส่งออกไปเอง — ท่านต้องตรวจเนื้อหาและกด ยืนยันส่งจริง ทุกครั้ง</p>
+      <div class="row">
+        <select id="draftConnector" aria-label="ตัวเชื่อมต่อปลายทาง"></select>
+        <select id="draftAction" aria-label="การกระทำ"></select>
+      </div>
+      <input id="draftTitle" type="text" maxlength="200" aria-label="หัวข้อ" placeholder="หัวข้อ (จำเป็นสำหรับ GitHub Issue)">
+      <input id="draftRecipient" type="text" maxlength="200" aria-label="ผู้รับหรือปลายทาง" placeholder="ผู้รับ/ปลายทาง เช่น octocat/hello-world หรือ octocat/hello-world#12 (ไม่บังคับ)">
+      <textarea id="draftBody" maxlength="8000" rows="4" aria-label="เนื้อหาฉบับร่าง" placeholder="เนื้อหาที่ต้องการส่ง"></textarea>
+      <div class="row">
+        <button id="createDraftBtn" type="button">สร้างฉบับร่าง</button>
+      </div>
+      <div><span class="pill" id="draftStatus" role="status">ยังไม่ได้ส่งสิ่งใดออกไป</span></div>
+      <div id="draftList" class="routine-list"></div>
     </div>
   </div></details>
 

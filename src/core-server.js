@@ -14,6 +14,8 @@ import { createCoreStore, loadMasterKey } from "./core-store.js";
 import { extractIssuedKey, gatewayEndpoint, streamInternalChat } from "./core-chat.js";
 import { createTelegramManager } from "./telegram-manager.js";
 import { createRoutineScheduler } from "./routines.js";
+import { MAX_ACTIVE_JOBS, createJobRunner } from "./jobs.js";
+import { createConnectorService } from "./connectors.js";
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -140,6 +142,11 @@ export async function createCoreRuntime({
   routineNow = () => Date.now(),
   routineIntervalMs = 30_000,
   startRoutines = true,
+  jobRunPrompt,
+  jobNow = () => Date.now(),
+  jobTimeoutMs,
+  connectorFetchImpl,
+  connectorLookup,
 } = {}) {
   const authMode = env.SYDEAR_CORE_AUTH_MODE === "gateway" ? "gateway" : "local";
   const loginUrl = env.SYDEAR_LOGIN_URL || "https://portal.sydear.space";
@@ -235,6 +242,55 @@ export async function createCoreRuntime({
     now: routineNow,
     intervalMs: routineIntervalMs,
     log,
+  });
+
+  // Background tasks reuse the routine prompt pattern (user's model + synced
+  // memories) but are abortable. Tests inject jobRunPrompt: no LLM credits.
+  async function defaultJobRunPrompt({ job, settings, memories, signal }) {
+    const apiKey = String(settings.sydearApiKey || env.SYDEAR_ROUTINE_GATEWAY_KEY || "").trim();
+    if (!apiKey) {
+      throw new Error("ยังไม่ได้ตั้งค่าคีย์ SYDEAR Gateway กรุณาตั้งค่าคีย์ก่อนใช้งานงานเบื้องหลัง");
+    }
+    let nowLabel = "";
+    try {
+      nowLabel = new Intl.DateTimeFormat("th-TH", {
+        timeZone: "Asia/Bangkok", dateStyle: "medium", timeStyle: "short",
+      }).format(new Date(jobNow()));
+    } catch {
+      nowLabel = new Date(jobNow()).toISOString();
+    }
+    let sys = `คุณคือผู้ช่วย AI ของ SYDEAR Agent ที่กำลังทำงานเบื้องหลังตามคำสั่งของผู้ใช้\nชื่องาน: ${job.title}\nเวลาปัจจุบัน (Asia/Bangkok): ${nowLabel}\nกรุณาตอบอย่างครบถ้วน ชัดเจน และตรงตามคำสั่งของผู้ใช้`;
+    if (Array.isArray(memories) && memories.length) {
+      const lines = memories.slice(0, 30).map(m => "- " + m.text).join("\n");
+      sys += `\n\nความจำส่วนตัวของผู้ใช้:\n${lines}`;
+    }
+    const result = await streamInternalChat({
+      baseUrl: gatewayBase,
+      apiKey,
+      model: settings.model || MODELS[0],
+      messages: [
+        { role: "system", content: sys },
+        { role: "user", content: job.prompt },
+      ],
+      timeoutMs: settings.llmTimeoutMs,
+      signal,
+      fetchImpl,
+    });
+    return { text: result.content || "" };
+  }
+
+  store.failInterruptedJobs();
+  const jobs = createJobRunner({
+    store,
+    runPrompt: jobRunPrompt || defaultJobRunPrompt,
+    now: jobNow,
+    timeoutMs: jobTimeoutMs,
+    log,
+  });
+  const connectors = createConnectorService({
+    store,
+    fetchImpl: connectorFetchImpl || fetchImpl,
+    ...(connectorLookup ? { lookup: connectorLookup } : {}),
   });
 
   function extrasFor(priv) {
@@ -690,10 +746,110 @@ export async function createCoreRuntime({
         return sendJson(res, 405, { error: "method_not_allowed" });
       }
 
+      // ---------- Background Tasks ----------
+      if (path === "/api/jobs" && method === "GET") {
+        return sendJson(res, 200, {
+          jobs: store.listJobs(userId),
+          active: store.countActiveJobs(userId),
+          maxActive: MAX_ACTIVE_JOBS,
+        });
+      }
+      if (path === "/api/jobs" && method === "POST") {
+        const body = await readJson(req);
+        const job = jobs.start(userId, body);
+        return sendJson(res, 202, { job });
+      }
+      const jobCancelMatch = path.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+      if (jobCancelMatch) {
+        if (method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" });
+        let jobId;
+        try { jobId = decodeURIComponent(jobCancelMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสงานเบื้องหลังไม่ถูกต้อง" }); }
+        return sendJson(res, 200, { job: jobs.cancel(userId, jobId) });
+      }
+      const jobMatch = path.match(/^\/api\/jobs\/([^/]+)$/);
+      if (jobMatch) {
+        let jobId;
+        try { jobId = decodeURIComponent(jobMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสงานเบื้องหลังไม่ถูกต้อง" }); }
+        if (method === "GET") {
+          const job = store.getJob(userId, jobId);
+          if (!job) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { job });
+        }
+        if (method === "DELETE") {
+          const result = store.deleteJob(userId, jobId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
+      // ---------- Connector Hub (secrets never leave the server) ----------
+      if (path === "/api/connectors" && method === "GET") {
+        return sendJson(res, 200, {
+          connectors: store.listConnectors(userId),
+          presets: store.connectorPresets(),
+        });
+      }
+      if (path === "/api/connectors" && method === "POST") {
+        const body = await readJson(req);
+        return sendJson(res, 201, store.createConnector(userId, body));
+      }
+      const connectorMatch = path.match(/^\/api\/connectors\/([^/]+)$/);
+      if (connectorMatch) {
+        let connectorId;
+        try { connectorId = decodeURIComponent(connectorMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสตัวเชื่อมต่อไม่ถูกต้อง" }); }
+        if (method === "PUT") {
+          const body = await readJson(req);
+          return sendJson(res, 200, store.updateConnector(userId, connectorId, body));
+        }
+        if (method === "DELETE") {
+          const result = store.deleteConnector(userId, connectorId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
+      // ---------- Draft-and-Confirm cards ----------
+      if (path === "/api/drafts" && method === "GET") {
+        return sendJson(res, 200, { drafts: store.listDrafts(userId) });
+      }
+      if (path === "/api/drafts" && method === "POST") {
+        const body = await readJson(req);
+        // Always creates a pending draft. Never sends.
+        return sendJson(res, 201, store.createDraft(userId, body));
+      }
+      const draftActionMatch = path.match(/^\/api\/drafts\/([^/]+)\/(send|discard)$/);
+      if (draftActionMatch) {
+        if (method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" });
+        let draftId;
+        try { draftId = decodeURIComponent(draftActionMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสฉบับร่างไม่ถูกต้อง" }); }
+        if (draftActionMatch[2] === "send") {
+          return sendJson(res, 200, await connectors.sendDraft(userId, draftId));
+        }
+        return sendJson(res, 200, store.discardDraft(userId, draftId));
+      }
+      const draftMatch = path.match(/^\/api\/drafts\/([^/]+)$/);
+      if (draftMatch && method === "GET") {
+        let draftId;
+        try { draftId = decodeURIComponent(draftMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสฉบับร่างไม่ถูกต้อง" }); }
+        const draft = store.getDraft(userId, draftId);
+        if (!draft) return sendJson(res, 404, { error: "not_found" });
+        return sendJson(res, 200, { draft });
+      }
+
       return sendJson(res, 404, { error: "not_found" });
     } catch (err) {
       const status = err.status || 500;
-      return sendJson(res, status, { error: redactSecrets(err?.message || "เซิร์ฟเวอร์ผิดพลาด") });
+      return sendJson(res, status, {
+        error: redactSecrets(err?.message || "เซิร์ฟเวอร์ผิดพลาด"),
+        ...(err?.draft ? { draft: err.draft } : {}),
+      });
     }
   }
 
@@ -714,6 +870,7 @@ export async function createCoreRuntime({
 
   async function close() {
     routines.stop();
+    await jobs.shutdown();
     await telegram.stopAll();
     store.close();
     if (server.listening) {
@@ -726,6 +883,8 @@ export async function createCoreRuntime({
     store,
     telegram,
     routines,
+    jobs,
+    connectors,
     authMode,
     loginUrl,
     close,

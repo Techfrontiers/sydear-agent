@@ -57,3 +57,13 @@
 - Telegram initialization พลาดแล้ว poll จาก offset 0 ประวัติหาย
   และ mark done ทั้งที่บันทึกไม่สำเร็จ
 - Preview ความจำไม่ sync ข้ามแท็บ ส่งความจำที่ผู้ใช้ยังไม่เห็นโดยอัตโนมัติ
+
+## แก้แล้วใน Stage 2.4 Final Review Fixes
+
+- สำเนา migration ที่ต้นฉบับถูกลบระหว่างย้ายยังเปิดใช้และถูกแนบไปกับ
+  gateway request (deleted memory resurrection) — pending journal +
+  finalize/abandon ตาม attempt
+- Preview ที่ซ่อนอยู่ถูกอัปเดตเบื้องหลังแล้วนับว่าผู้ใช้เห็น/อนุมัติแล้ว
+  — แยก latest ออกจาก reviewed state
+- กดยืนยันหลังความจำเปลี่ยนระหว่างกล่องยืนยันเปิดอยู่ แล้วส่ง snapshot
+  เก่าที่มีข้อมูลถูกลบ/ปิดไปแล้ว — revision-bound approval + revalidate

@@ -81,3 +81,13 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | P2-03 revision เปลี่ยนเมื่อ add/edit/delete/disable/scope/legacy, พิมพ์ query ใหม่สถานะเดิมไม่ต้องยืนยัน | ผ่าน |
 | เบราว์เซอร์จริงสองแท็บ: B เพิ่มความจำ preview A sync เอง, ความจำที่ A ยังไม่เห็นต้องยืนยันก่อนส่ง (ปฏิเสธ = ไม่ส่ง), migration ข้ามแท็บ | ผ่าน Chromium จริง 4/4 ชุด browser |
 | เทสต์รวม | `npm test` ผ่าน 58, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |
+
+## Stage 2.4 Final Review Fixes
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-06 ลบ/แก้ต้นฉบับระหว่าง migration, crash ก่อน finalize, ต้นฉบับหายหลัง crash, concurrent ไม่มี Web Locks, ไม่เขียนทับที่ผู้ใช้แก้ | ผ่าน ตรวจ gateway request body จริงผ่าน mock context (ก่อนแก้พัง 4/6) |
+| P1-07 background preview update ไม่นับว่าตรวจแล้ว, explicit inspection ไม่ถามซ้ำ, ไม่เคยตรวจต้องยืนยัน, ว่างไม่ถาม | ผ่าน unit + Chromium สองแท็บ (ปฏิเสธ = 0 request, คืนข้อความที่พิมพ์) |
+| P1-08 ลบ/ปิด/แก้/เพิ่ม/เปลี่ยน scope ระหว่างกล่องยืนยัน, revision ต่อเนื่องหลายรอบ, เพดานวงวน, ยกเลิกระหว่าง revalidate, สถานะเดิมไม่ถาม | ผ่าน ตรวจ final outbound body ทุกกรณี |
+| เบราว์เซอร์จริง Chromium | ผ่าน 4/4 ชุด browser (opt-in) รวม multi-tab |
+| เทสต์รวม | `npm test` ผ่าน 75, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |

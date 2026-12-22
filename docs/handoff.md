@@ -76,3 +76,22 @@
   เบราว์เซอร์จริงสองแท็บผ่าน 4/4, CI/Docker ดูใน PR #6
 - ไม่ merge main ไม่ deploy ไม่ใช้เครดิตจริง ไม่เลือก LICENSE ไม่เริ่ม Stage 3
 - พร้อม Final Review ก่อนอนุมัติ Stage 3 (LICENSE ยังรอเจ้าของตัดสิน)
+
+## Stage 2.4 Final Review Fixes (รายงานส่งมังคุด Final Review)
+
+- P1-06 Pending migration journal: สำเนาที่ย้ายใช้ไม่ได้จนกว่า finalize
+  ต้นฉบับเปลี่ยน/ถูกลบระหว่างทาง = ถอนสำเนาของ attempt นั้น
+  deleted memory ไม่เข้า gateway request body อีก
+- P1-07 Hidden preview is not consent: แยก latest/reviewed state
+  ตัวชี้ความจำข้างช่องพิมพ์แสดง "ยังไม่ได้ตรวจ" ปฏิเสธ = ไม่ส่ง
+  คืนข้อความที่พิมพ์
+- P1-08 Revision-bound approval: สร้าง context ใหม่และตรวจซ้ำหลัง
+  ยืนยันก่อน gateway request ชุดที่จะส่งเปลี่ยน = approval เดิมหมดผล
+  ขอยืนยันใหม่ มีเพดานรอบกันวงวน
+- ผลทดสอบ: `npm test` ผ่าน 75 ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน)
+  เบราว์เซอร์จริง Chromium ผ่าน 4/4 `npm run check` ผ่าน CI ดูใน PR #6
+- Assertion ที่เปลี่ยนพร้อมเหตุผล: P1-04 delete-during-migration
+  เดิมคาด list เหลือ 1 (คือบั๊ก resurrection) ตอนนี้คาด 0;
+  browser cross-tab เดิมถือว่า DOM sync = เห็นแล้ว ตอนนี้ต้องยืนยันก่อนส่ง
+- ไม่ merge main ไม่ deploy ไม่ใช้เครดิตจริง ไม่เลือก LICENSE ไม่เริ่ม Stage 3
+- พร้อม Final Review เพื่อพิจารณาอนุมัติ Stage 3

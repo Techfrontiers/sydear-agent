@@ -94,7 +94,7 @@ test("telegram config validation rejects bad model and owner", () => {
 
 test("web shell keeps light pastel theme and mobile viewport", () => {
   const html = readFileSync("index.html", "utf8");
-  assert.match(html, /name="viewport" content="width=device-width, initial-scale=1"/);
+  assert.match(html, /name="viewport" content="width=device-width, initial-scale=1[, "]/);
   assert.match(html, /--bg:#F7F6FB/);
   assert.match(html, /--accent:#7C3AED/);
   assert.match(html, /@media ?\(max-width:640px\)/);

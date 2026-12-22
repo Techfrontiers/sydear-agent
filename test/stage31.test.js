@@ -271,6 +271,8 @@ test("secrets stay out of example env, setup docs name X-API-Key, telegram still
   const guide = readFileSync("docs/instabox-setup-th.md", "utf8");
   assert.match(guide, /X-API-Key/);
   assert.match(guide, /INSTABOX_API_KEY/);
+  assert.match(guide, /INSTABOX_MACHINE_ID/);
+  assert.match(example, /INSTABOX_MACHINE_ID=/);
   assert.match(guide, /ibk_/);
   assert.equal(redactSecrets("key " + KEY + " Bearer abc.def", [KEY]).includes(KEY), false);
 

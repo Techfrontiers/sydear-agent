@@ -30,3 +30,12 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
   Telegram จริง และไม่ได้วัดว่าโมเดลแต่ละตัวรองรับ tool calling จริงแค่ไหน
 - เบราว์เซอร์จริงตรวจด้วย Chromium headless ผ่าน CDP และ mock เท่านั้น ยังไม่ใช่ Safari/อุปกรณ์จริง
 - Docker ยืนยัน build/container ได้จาก CI แล้ว แต่ยังไม่ได้รันด้วย config จริงบน VPS
+
+## Stage 2.1
+
+| การทดสอบ | ผล |
+|---|---|
+| ชุดเทสต์ร่วม in-memory + SQLite: แยกเจ้าของ A/B, ปฏิเสธฟิลด์ลับ, transaction rollback, ลบไม่กระทบเจ้าของอื่น | ผ่านทั้งสอง adapter |
+| Migration ข้อมูลเก่าไม่มี `updatedAt` | ผ่าน ข้อมูลเดิมอยู่ครบ รันซ้ำไม่พัง |
+| SQLite ปิดแล้วเปิดไฟล์เดิม (จำลอง restart) | ผ่าน ข้อมูลยังอยู่ |
+| IndexedDB | โค้ดพร้อม ใช้จริงใน Stage 2.2/2.3 ผ่านเบราว์เซอร์ Chromium |

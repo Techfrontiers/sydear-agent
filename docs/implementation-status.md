@@ -33,3 +33,17 @@
 - ล็อกอินบัญชี SYDEAR / โทเคนชั่วคราวแทนการวางคีย์เอง
 - BYOC, permission policies, scheduled jobs, native packaging
 - ไม่ merge เข้า `main` และไม่ deploy production ใน Stage นี้
+
+## Stage 2.1 — Storage Layer (branch `stage-2/storage-layer`)
+
+- อินเทอร์เฟซกลาง `src/storage.js`: `init/put/get/list/delete/transaction/close`
+  ทุกเรคคอร์ดผูก `owner` ไม่มีทางอ่านข้ามเจ้าของ ปฏิเสธฟิลด์ลับ
+  (`apiKey`, `token`, `password`, `secret`, `authorization`) ไม่ให้ลงที่เก็บ
+- Adapter: in-memory (เทสต์), IndexedDB (`src/storage-indexeddb.js`, เบราว์เซอร์),
+  SQLite (`src/storage-sqlite.js`, self-host, `node:sqlite`, WAL, transaction จริง)
+- Schema รุ่น 2: คอลเลกชัน `sessions`, `turns`, `memories`, `meta`
+  SQLite ตารางเดียว `records(collection, owner, id, data JSON, updated_at)`
+  primary key `(collection, owner, id)`; IndexedDB object store ต่อคอลเลกชัน
+  key `owner\0id` + index `owner`
+- Migration: รุ่น 0/1 → 2 เติม `updatedAt` โดยไม่ทำข้อมูลเดิมหาย รันซ้ำได้
+  ข้อมูลรุ่นใหม่กว่าโปรแกรมจะปฏิเสธแทนการเขียนทับ

@@ -1,3 +1,4 @@
+const OMITTED_STORED_IMAGE = "[รูปภาพจากประวัติเก่าถูกลบเพื่อคืนพื้นที่จัดเก็บ]";
 // Persistent sessions (Stage 2.2, hardened in Stage 2.4) on top of the
 // storage layer. History is opt-in at the channel level; this manager
 // only stores what callers hand it after a turn completes, so cancelled
@@ -77,6 +78,32 @@ export function createSessionManager(store, { owner, channel }) {
         .filter(t => t.sessionId === sessionId && t.channel === channel)
         .sort((a, b) => a.seq - b.seq || (a.updatedAt || 0) - (b.updatedAt || 0));
       return turns.flatMap(t => structuredClone(t.messages));
+    },
+    // Storage hygiene: remove image blobs (screenshot previews on tool
+    // messages, attached images in user messages) from the oldest stored
+    // turns first, keeping all text. Returns true if something was freed.
+    async pruneOldestMedia() {
+      return store.transaction(async tx => {
+        const turns = (await tx.list("turns", owner))
+          .filter(t => t.channel === channel)
+          .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+        const hasBlob = m => (Array.isArray(m?.media) && m.media.length) ||
+          (Array.isArray(m?.content) && m.content.some(p => p?.type === "image_url"));
+        for (const turn of turns) {
+          if (!Array.isArray(turn.messages) || !turn.messages.some(hasBlob)) continue;
+          const messages = turn.messages.map(m => {
+            if (!hasBlob(m)) return m;
+            const { media, ...rest } = m;
+            if (Array.isArray(rest.content))
+              rest.content = rest.content.map(p => p?.type === "image_url"
+                ? { type: "text", text: OMITTED_STORED_IMAGE } : p);
+            return rest;
+          });
+          await tx.put("turns", owner, turn.id, { ...turn, messages });
+          return true;
+        }
+        return false;
+      });
     },
     async search(query) {
       const q = String(query || "").trim().toLowerCase();

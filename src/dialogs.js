@@ -1,0 +1,179 @@
+// SYDEAR dialogs: SweetAlert2 when loaded, native confirm/prompt fallback otherwise.
+// Pure helpers (copy + allow-always store) are exported for unit tests.
+
+export const ALLOW_ALWAYS_KEY = "sydear_tool_allow_always_v1";
+
+const COMPUTE_TITLES = {
+  compute_exec: "อนุญาตให้รันคำสั่งบนเครื่องทำงาน?",
+  compute_write: "อนุญาตให้บันทึกไฟล์ลงเครื่องทำงาน?",
+  compute_read: "อนุญาตให้อ่านไฟล์จากเครื่องทำงาน?",
+  compute_screenshot: "อนุญาตให้จับภาพหน้าจอเครื่องทำงาน?",
+};
+
+// Scope used for "อนุญาตตลอดไป": all InstaBox compute tools share one scope;
+// remote MCP tools are scoped per server (name + endpoint).
+export function approvalScope(name, descriptor) {
+  if (descriptor?.kind === "compute") return "compute:" + (descriptor.serverName || "instabox");
+  const server = String(descriptor?.serverName || "");
+  const endpoint = String(descriptor?.endpoint || "");
+  return "mcp:" + server + "@" + endpoint;
+}
+
+function cleanName(value) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 80);
+}
+
+// Concise formal Thai copy. Never includes raw tool arguments.
+export function approvalCopy(name, descriptor) {
+  if (descriptor?.kind === "compute") {
+    return {
+      title: COMPUTE_TITLES[name] || "อนุญาตให้ใช้งานเครื่องทำงาน?",
+      text: "ผู้ช่วย AI ต้องการใช้งานเครื่องทำงาน (InstaBox) เพื่อดำเนินการตามคำขอของท่าน",
+    };
+  }
+  return {
+    title: "อนุญาตให้เรียกใช้เครื่องมือภายนอก?",
+    text: 'ผู้ช่วย AI ต้องการเรียกใช้เครื่องมือ "' + cleanName(name) + '" จากเซิร์ฟเวอร์ภายนอก',
+  };
+}
+
+function store(storage) {
+  if (storage) return storage;
+  try { return globalThis.localStorage; } catch { return null; }
+}
+
+export function readAllowAlways(storage) {
+  try {
+    const raw = store(storage)?.getItem(ALLOW_ALWAYS_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter(item => typeof item === "string") : [];
+  } catch { return []; }
+}
+
+export function isAllowedAlways(scope, storage) {
+  return readAllowAlways(storage).includes(scope);
+}
+
+export function addAllowAlways(scope, storage) {
+  const list = readAllowAlways(storage);
+  if (!list.includes(scope)) list.push(scope);
+  try { store(storage)?.setItem(ALLOW_ALWAYS_KEY, JSON.stringify(list)); } catch {}
+  return list;
+}
+
+export function resetAllowAlways(storage) {
+  try { store(storage)?.removeItem(ALLOW_ALWAYS_KEY); } catch {}
+}
+
+function swal() {
+  const lib = globalThis.Swal;
+  return lib && typeof lib.fire === "function" ? lib : null;
+}
+
+export function swalAvailable() { return !!swal(); }
+
+const BASE = {
+  buttonsStyling: true,
+  reverseButtons: false,
+  focusCancel: false,
+  heightAuto: false,
+  customClass: { popup: "sydear-swal" },
+};
+
+// Two-button confirmation. Resolves true only when confirmed.
+export async function confirmDialog({
+  title, text = "", icon = "question", confirmText = "ยืนยัน", cancelText = "ยกเลิก", danger = false,
+} = {}) {
+  const lib = swal();
+  if (!lib) return !!globalThis.confirm?.([title, text].filter(Boolean).join("\n"));
+  const result = await lib.fire({
+    ...BASE,
+    icon,
+    title,
+    text,
+    showCancelButton: true,
+    confirmButtonText: confirmText,
+    cancelButtonText: cancelText,
+    customClass: { popup: "sydear-swal" + (danger ? " sydear-swal-danger" : "") },
+  });
+  return result?.isConfirmed === true;
+}
+
+// Confirmation whose body must show reviewed content (e.g. memory preview).
+// Content is inserted as text, never HTML.
+export async function confirmWithContent({ title, text = "", content = "", confirmText = "ยืนยัน", icon = "question" } = {}) {
+  const lib = swal();
+  if (!lib) return !!globalThis.confirm?.([title, text, content].filter(Boolean).join("\n"));
+  const doc = globalThis.document;
+  const wrap = doc.createElement("div");
+  wrap.className = "sydear-swal-body";
+  if (text) {
+    const p = doc.createElement("p");
+    p.textContent = text;
+    wrap.append(p);
+  }
+  if (content) {
+    const pre = doc.createElement("div");
+    pre.className = "sydear-swal-content";
+    pre.textContent = content;
+    wrap.append(pre);
+  }
+  const result = await lib.fire({
+    ...BASE,
+    icon,
+    title,
+    html: wrap,
+    showCancelButton: true,
+    confirmButtonText: confirmText,
+    cancelButtonText: "ยกเลิก",
+  });
+  return result?.isConfirmed === true;
+}
+
+// Text input dialog. Resolves the entered string, or null when cancelled.
+export async function promptDialog({ title, value = "", confirmText = "บันทึก" } = {}) {
+  const lib = swal();
+  if (!lib) return globalThis.prompt?.(title, value) ?? null;
+  const result = await lib.fire({
+    ...BASE,
+    title,
+    input: "text",
+    inputValue: value,
+    showCancelButton: true,
+    confirmButtonText: confirmText,
+    cancelButtonText: "ยกเลิก",
+  });
+  if (!result?.isConfirmed) return null;
+  return typeof result.value === "string" ? result.value : "";
+}
+
+// Tool approval with three choices:
+//   "once"   -> อนุญาตครั้งเดียว
+//   "always" -> อนุญาตตลอดไป (remembered for this scope)
+//   "cancel" -> ยกเลิก
+// Returns true when the call may proceed.
+export async function approveTool(name, descriptor, { storage } = {}) {
+  const scope = approvalScope(name, descriptor);
+  if (isAllowedAlways(scope, storage)) return true;
+  const copy = approvalCopy(name, descriptor);
+  const lib = swal();
+  if (!lib) {
+    // Fallback keeps legacy confirm() mocks working (allowed = true).
+    return !!globalThis.confirm?.(copy.title + "\n" + copy.text);
+  }
+  const result = await lib.fire({
+    ...BASE,
+    icon: "question",
+    iconColor: "#6D28D9",
+    title: copy.title,
+    text: copy.text,
+    showConfirmButton: true,
+    showDenyButton: true,
+    showCancelButton: true,
+    confirmButtonText: "อนุญาตครั้งเดียว",
+    denyButtonText: "อนุญาตตลอดไป",
+    cancelButtonText: "ยกเลิก",
+  });
+  if (result?.isDenied) { addAllowAlways(scope, storage); return true; }
+  return result?.isConfirmed === true;
+}

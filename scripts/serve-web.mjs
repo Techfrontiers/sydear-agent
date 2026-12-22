@@ -15,6 +15,7 @@ export function isWebPath(pathname) {
   if (path.includes("\\") || path.split("/").some(part => part.startsWith("."))) return false;
   return path === "/index.html" || path === "/manifest.webmanifest" ||
     /^\/src\/[a-z0-9-]+\.js$/.test(path) ||
+    path === "/src/vendor/sweetalert2.all.min.js" ||
     /^\/skills\/[a-z0-9-]+\/skill\.json$/.test(path);
 }
 

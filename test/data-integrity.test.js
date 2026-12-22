@@ -123,7 +123,11 @@ test("P1-02 migration retry creates no duplicates; partial failure rolls back", 
   assert.equal(store.persistent, false, ":memory: sqlite is volatile");
   const mm = createMemoryManager(store, { owner: "alice" });
   await mm.migrateLegacy("หนึ่ง\nสอง", { confirmed: true });
-  await mm.migrateLegacy("หนึ่ง\nสอง", { confirmed: true });
+  const retry = await mm.migrateLegacy("หนึ่ง\nสอง", { confirmed: true });
+  // P1-06: migrateLegacy writes pending journal rows only; they
+  // become usable memories at finalize, still without duplicates.
+  assert.equal((await mm.list()).length, 0, "pending rows not usable yet");
+  await mm.finalizeLegacy(retry);
   assert.equal((await mm.list()).length, 2, "retry is idempotent");
   await store.close();
 

@@ -34,7 +34,9 @@ export function createMemoryManager(store, { owner }) {
     },
     async list() {
       const rows = await store.list("memories", owner);
-      return rows.filter(m => m.owner === owner)
+      // Pending migration copies are a journal, not memories yet:
+      // never listed, searched, or injected into model context.
+      return rows.filter(m => m.owner === owner && m.migrationState !== "pending")
         .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
     },
     async update(id, text) {
@@ -65,7 +67,7 @@ export function createMemoryManager(store, { owner }) {
     async relevant(query, { limit = 10, scopes = ["personal"] } = {}) {
       const allowed = new Set(scopes);
       const rows = (await manager.list())
-        .filter(m => m.enabled && allowed.has(m.scope || "personal"));
+        .filter(m => m.enabled && m.migrationState !== "pending" && allowed.has(m.scope || "personal"));
       const q = String(query || "").toLowerCase();
       if (!q) return rows.slice(0, limit);
       const hints = [];
@@ -88,14 +90,20 @@ export function createMemoryManager(store, { owner }) {
       };
     },
     // Migrate legacy free-text memory (one item per non-empty line).
-    // Stage 2.4 guarantees:
-    // - all lines land in ONE transaction: partial failure rolls back,
-    //   the source text is untouched and migration can be retried;
-    // - deterministic IDs: retry after a crash creates no duplicates;
-    // - destination records are re-read and verified before returning;
+    // P1-06 pending journal: records are written migrationState
+    // "pending" and are NOT usable (list/relevant/context exclude
+    // them) until finalizeLegacy flips them active after the caller
+    // re-verified the source. If the source was deleted/edited
+    // mid-migration, abandonLegacy drops this attempt's pending (or
+    // just-finalized) copies, so deleted memory cannot resurrect.
+    // - one transaction: partial failure rolls back, retry is safe;
+    // - deterministic IDs + attempt claim: crash/retry/concurrent
+    //   tabs create no duplicates and never delete another attempt's
+    //   finalized records;
+    // - user-edited records are conflicts, never overwritten/deleted;
     // - result reports `persistent`; when false (RAM fallback) the
-    //   caller MUST keep the source, because records die on reload.
-    async migrateLegacy(text, { confirmed = false } = {}) {
+    //   caller MUST keep the source and must not finalize.
+    async migrateLegacy(text, { confirmed = false, attempt = newId() } = {}) {
       if (!confirmed) throw new Error("ต้องให้ผู้ใช้ยืนยันก่อนย้ายความจำเดิม");
       const lines = String(text || "").split("\n").map(s => s.trim()).filter(Boolean);
       const conflicts = [];
@@ -104,23 +112,29 @@ export function createMemoryManager(store, { owner }) {
         for (const [index, line] of lines.entries()) {
           const id = legacyMemoryId(owner, line, index);
           const existing = await tx.get("memories", owner, id);
-          if (existing && existing.text === line) { out.push(existing); continue; }
+          if (existing && existing.text === line) {
+            if (existing.migrationState === "pending") {
+              // Claim the pending journal row for this attempt (crash
+              // recovery / retry), still not usable until finalize.
+              out.push(await tx.put("memories", owner, id,
+                { ...existing, migrationAttempt: attempt }));
+            } else out.push(existing); // already finalized earlier
+            continue;
+          }
           if (existing) {
-            // P1-04: user edited the migrated record; never overwrite it.
-            conflicts.push(id);
+            conflicts.push(id); // user edited it; never overwrite
             out.push(existing);
             continue;
           }
           out.push(await tx.put("memories", owner, id, {
             text: line.slice(0, 2000), scope: "personal",
             source: "legacy-migration", enabled: true,
+            migrationState: "pending", migrationAttempt: attempt,
             createdAt: Date.now(),
           }));
         }
         return out;
       });
-      // Verify destination before the caller may delete the source.
-      // Conflict rows verify as the user's edited text, not the line.
       for (const [index, line] of lines.entries()) {
         const id = legacyMemoryId(owner, line, index);
         const row = await store.get("memories", owner, id);
@@ -130,7 +144,66 @@ export function createMemoryManager(store, { owner }) {
       created.persistent = Boolean(store.persistent);
       created.verified = true;
       created.conflicts = conflicts;
+      created.attempt = attempt;
       return created;
+    },
+    // Flip this attempt's pending copies active. Rows another attempt
+    // finalized, or the user edited, are reported, never forced.
+    async finalizeLegacy(created) {
+      const attempt = created?.attempt;
+      const conflicts = [];
+      await store.transaction(async tx => {
+        for (const item of created || []) {
+          if (created.conflicts?.includes(item.id)) continue;
+          const row = await tx.get("memories", owner, item.id);
+          if (!row || row.text !== item.text) { conflicts.push(item.id); continue; }
+          if (row.migrationState === "pending") {
+            if (row.migrationAttempt !== attempt) { conflicts.push(item.id); continue; }
+            await tx.put("memories", owner, item.id, {
+              ...row, migrationState: "active", finalizedAttempt: attempt,
+              updatedAt: Date.now(),
+            });
+          }
+        }
+      });
+      return { conflicts };
+    },
+    // Drop copies this attempt created/finalized when the source
+    // changed underneath us. Exact-text + attempt match only, so
+    // user edits and other tabs' finalized records survive.
+    async abandonLegacy(created) {
+      const attempt = created?.attempt;
+      let removed = 0;
+      await store.transaction(async tx => {
+        for (const item of created || []) {
+          if (created.conflicts?.includes(item.id)) continue;
+          const row = await tx.get("memories", owner, item.id);
+          if (!row || row.text !== item.text) continue;
+          const ownPending = row.migrationState === "pending" &&
+            row.migrationAttempt === attempt;
+          const ownFinalized = row.migrationState === "active" &&
+            row.finalizedAttempt === attempt;
+          if (ownPending || ownFinalized) {
+            await tx.delete("memories", owner, item.id);
+            removed++;
+          }
+        }
+      });
+      return { removed };
+    },
+    // Recovery: pending journal rows whose source is gone (crash,
+    // then delete in another tab) must not linger or resurrect.
+    async discardPendingLegacy() {
+      let removed = 0;
+      await store.transaction(async tx => {
+        for (const row of await tx.list("memories", owner)) {
+          if (row.migrationState === "pending" && row.source === "legacy-migration") {
+            await tx.delete("memories", owner, row.id);
+            removed++;
+          }
+        }
+      });
+      return { removed };
     },
   };
   return manager;

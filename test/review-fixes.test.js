@@ -214,7 +214,10 @@ test("P1-04 tab B deletes legacy during migration: no resurrection, retry safe",
     { memories, storage, key: LEGACY_KEY, lock: mutexLock() });
   assert.equal(result.status, "conflict");
   assert.equal(storage.getItem(LEGACY_KEY), null, "deleted source not recreated");
-  assert.equal((await memories.list()).length, 1);
+  // P1-06: assertion tightened — the migrated copy must not stay
+  // active either (previously length 1 was the resurrection bug).
+  assert.equal((await memories.list()).length, 0,
+    "deleted memory not resurrected as active record");
 });
 
 test("P1-04 two tabs migrate concurrently: one wins, no duplicates", async () => {

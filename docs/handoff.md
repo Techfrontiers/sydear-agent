@@ -21,7 +21,7 @@
 
 - `npm run check` ผ่าน, `npm test` ผ่าน 17/17 (mock ทั้งหมด)
 - เสิร์ฟไฟล์เว็บจริงบนเครื่องแล้ว curl ได้ 200 ทุก asset
-- Docker build ในเครื่องนี้ทำไม่ได้ (ไม่มี Docker) — CI จะ build + smoke ให้
+- Docker build ในเครื่องนี้ทำไม่ได้ (ไม่มี Docker) แต่ CI build + smoke ผ่านแล้ว
 - ยังไม่ได้ทดสอบบริการจริงและเบราว์เซอร์จริง รายละเอียดใน testing-report
 
 ## ขอให้มังคุดตัดสิน

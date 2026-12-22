@@ -25,7 +25,7 @@ npm run serve:web
 
 1. เปิด http://127.0.0.1:8080 ใส่ Gateway key ในตั้งค่า กดบันทึก
 2. เปิดนาฬิกาโลก ลองถาม “ใช้นาฬิกาดูเวลาที่โตเกียวให้หน่อย” หรือปิดสกิลทั้งสองเพื่อคุยอย่างเดียว
-3. ความจำเป็นข้อความที่เขียนเองและส่งให้โมเดลทุกงาน คีย์และความจำเก็บใน localStorage แบบไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น บันทึกช่องว่างเพื่อลบ
+3. ความจำรายการเก็บใน IndexedDB (ยืนยันก่อนบันทึก) ความจำเดิมใน localStorage แสดงในตัวอย่างก่อนส่งและแนบไปจริงตรงกัน คีย์เก็บใน localStorage แบบไม่เข้ารหัส ใช้เครื่องส่วนตัวเท่านั้น ถ้าเบราว์เซอร์ใช้ IndexedDB ไม่ได้ ระบบเตือนและข้อมูลรายการจะหายเมื่อปิดหน้า ต้นฉบับความจำเดิมจะไม่ถูกลบ
 4. เพิ่ม MCP ด้วยชื่อสั้นและ HTTPS URL ใช้ Bearer token แยกเมื่อจำเป็น การเชื่อมต่ออยู่ในหน่วยความจำของหน้าเว็บ ต้องเปิด CORS และ expose Mcp-Session-Id หากใช้ session
 5. ตรวจชื่อ ปลายทาง และข้อมูลก่อนอนุญาตทุกครั้ง ผลลัพธ์จะส่งให้โมเดล การหยุดไม่ย้อนงานที่เกิดขึ้นแล้ว เริ่มแชทใหม่เพื่อล้างประวัติเดิม
 
@@ -50,12 +50,11 @@ node --env-file="$HOME/.sydear-agent.env" channels/telegram.js
 
 ```sh
 docker build -t sydear-agent .
-docker run -d --name sydear-agent --restart unless-stopped --env-file "$HOME/.sydear-agent.env" sydear-agent
+docker run -d --name sydear-agent --restart unless-stopped --env-file "$HOME/.sydear-agent.env" -v sydear-agent-data:/data sydear-agent
 ```
 
 รองรับข้อความส่วนตัวจากเจ้าของเท่านั้น ลอง /start ถามเวลา และ /reset
-ประวัติอยู่ใน RAM แยกจากเว็บ มีเฉพาะนาฬิกา ไม่มี MCP หรือ shell บน Telegram
-เมื่อรีสตาร์ตอาจได้รับข้อความที่ยังไม่ได้ยืนยันซ้ำ คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway
+ประวัติอยู่ใน RAM เป็นค่าเริ่มต้น เปิด `SYDEAR_PERSIST_HISTORY=1` เพื่อเก็บประวัติ/offset ใน SQLite (Docker ใช้ volume `/data`) แยกจากเว็บ มีเฉพาะนาฬิกา ไม่มี MCP หรือ shell บน Telegram ข้อความที่ประมวลผลแล้วหรือผลส่งยืนยันไม่ได้จะไม่ถูกทำซ้ำอัตโนมัติหลังรีสตาร์ต คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway
 
 ### Tests / การทดสอบ
 

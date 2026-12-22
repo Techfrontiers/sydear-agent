@@ -56,3 +56,17 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | Acceptance เบราว์เซอร์ Chromium จริง + IndexedDB จริง + mock Gateway: "จำไว้ว่าฉันชื่อไซเดียร์ และใช้เวลาไทยในการทำรายงาน" → ยืนยัน → reload → ห้องใหม่ → ถามชื่อ/เขตเวลา | ผ่าน ตอบถูกจากบริบทความจำ |
 | ลบความจำ → ห้องใหม่ → ถามซ้ำ | ผ่าน ตอบไม่ทราบ และ system prompt ไม่มีข้อมูลที่ลบแล้ว |
 | เทสต์รวมทั้งหมด | ดูผล `npm test` ล่าสุดในรายงาน handoff |
+
+## Stage 2.4
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-01 rollback ของ A ไม่ลบ commit ของ B (memory + SQLite) อ่านระหว่าง tx ไม่เห็นข้อมูลค้าง | ผ่านทั้งสอง adapter |
+| P1-01 concurrent transaction หลาย owner ผสม commit/rollback | ผ่านทั้งสอง adapter |
+| Backend ไม่มี transaction จริง | ถูกปฏิเสธ ไม่จำลอง atomicity |
+| P2-01 append พร้อมกัน 100 turn seq ไม่ซ้ำ turnCount ตรง duplicate พร้อมกัน idempotent ลบห้องไม่มี orphan | ผ่าน |
+| P1-02 volatile flag, migration retry ไม่ซ้ำ, partial failure rollback, quota error ไทย | ผ่าน |
+| P1-03 preview ตรง request body, legacy แสดงและแนบจริง, scope แยก, ไม่ซ้ำหลังย้าย | ผ่าน unit + เบราว์เซอร์จริง |
+| P2-02 offset 42 โหลดก่อน poll แรก, replay/reset dedupe, send failure ไม่ retry, context cap หลัง restart | ผ่าน mock Telegram |
+| เบราว์เซอร์จริง Chromium: เดิม 2 ชุด + multi-tab IndexedDB append 40 turn สองแท็บ seq ไม่ซ้ำ | ผ่าน 3/3 (opt-in `SYDEAR_BROWSER_TEST=1`) |
+| เทสต์รวม | `npm test` ผ่าน 44, ข้าม browser opt-in 2 (ไม่นับเป็นผ่าน) |

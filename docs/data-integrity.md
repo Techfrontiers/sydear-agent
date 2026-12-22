@@ -1,0 +1,51 @@
+# Data Integrity & Reliability
+
+อัปเดต Stage 2.4 แก้ปัญหา 5 จุดจากรีวิว PR #3–#5
+
+## หลักการ
+
+1. ข้อมูลผู้ใช้ต้องไม่หายเงียบ การดำเนินการที่ล้มเหลวต้องไม่ทำลาย
+   ข้อมูลที่ commit แล้วของผู้อื่น
+2. ไม่เคลมว่าบันทึกถาวรเมื่อที่เก็บเป็น RAM ชั่วคราว
+3. สิ่งที่ผู้ใช้เห็นในตัวอย่างคือสิ่งที่จะส่งจริง
+4. งานที่มีผลกระทบภายนอกและยืนยันผลไม่ได้ ไม่ทำซ้ำอัตโนมัติ
+
+## Memory Lifecycle
+
+- บันทึกเฉพาะเมื่อผู้ใช้ยืนยัน ไม่มี autonomous writing
+- Scope บังคับใช้จริงตอนเลือกบริบท ความจำ `work` ไม่เข้า context
+  `personal` และกลับกัน
+- Preview และ gateway request สร้างจาก `src/context.js`
+  `buildContext()` ตัวเดียวกัน query เดียวกัน ความจำเดิม (legacy)
+  แสดงใน preview และแนบจริงตรงกัน ไม่ซ้ำกับรายการที่ย้ายแล้ว
+- การ render preview มีลำดับกำกับ ผล async เก่าเขียนทับผลใหม่ไม่ได้
+- Migration: ทุกบรรทัดลง transaction เดียว ID กำหนดตายตัวจาก
+  owner+ลำดับ+เนื้อหา retry ไม่เกิดซ้ำ ล้มเหลวกลางทาง rollback ทั้งก้อน
+  ตรวจข้อมูลปลายทางซ้ำก่อนคืนผล และลบต้นฉบับเฉพาะเมื่อ
+  `verified && persistent` เท่านั้น RAM fallback เก็บต้นฉบับไว้พร้อมคำเตือนไทย
+
+## Session Integrity
+
+append/remove/rename เป็น transaction เดียว seq ไม่ซ้ำ turnCount ตรง
+duplicate turn ID พร้อมกันได้ผล duplicate หนึ่งรายเสมอ
+ประวัติถาวรยัง opt-in ทั้งเว็บและ Telegram
+
+## Telegram Replay Policy
+
+- โหลด offset/ประวัติ/session ก่อน `getUpdates` ครั้งแรกเสมอ
+  restart ไม่ขอจาก offset 0
+- Claim update ก่อน side effect ทุกชนิด สถานะ `processing → done`
+  เก็บใน `meta` แยกจาก session `/reset` ไม่ทำให้ update เก่าประมวลผลซ้ำ
+- Offset เลื่อนหลังจัดการ update เสร็จเท่านั้น ไม่เลื่อนก่อนประมวลผล
+- Crash หรือส่งไม่สำเร็จระหว่างทาง claim ค้าง `processing`
+  เมื่อ Telegram ส่งซ้ำ ระบบข้ามโดยไม่เรียกโมเดลหรือส่งซ้ำอัตโนมัติ
+  เพราะยืนยันผลครั้งก่อนไม่ได้ แล้ว offset จึงเลื่อนผ่าน
+- ประวัติหลัง restart ถูกตัดเพดานบริบทเท่าตอนทำงานปกติ (40 ข้อความ)
+- ข้อแลกเปลี่ยน: คำตอบที่ส่งไม่สำเร็จจะไม่ถูกส่งซ้ำอัตโนมัติ
+  ผู้ใช้ถามใหม่ได้ ดีกว่าเสี่ยงตอบซ้ำหรือเรียกเครื่องมือซ้ำ
+
+## Recovery
+
+SQLite WAL + `synchronous=FULL` ปิดแล้วเปิดข้อมูลอยู่ครบ
+IndexedDB transaction ข้ามแท็บ serialize กันเอง
+Migration schema ล้มเหลว rollback ไม่ครึ่งทาง

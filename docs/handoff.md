@@ -56,3 +56,10 @@
 - ไม่ merge main, ไม่ deploy production, ไม่ใช้เครดิตจริง, ไม่เลือก LICENSE
 - ข้อเสนอ Stage 3 ตาม Master Plan v0.4: ตารางทดสอบโมเดล 9 ตัว
   (แชท/สตรีม/เครื่องมือ), permission + budget policy, BYOK provider selection
+
+## Stage 2.4 — Data Integrity & Reliability (รายงานส่งมังคุด)
+
+แก้ครบ 5 จุดจากรีวิว PR #3–#5 พร้อม regression test ทุกจุด
+รายละเอียด root cause/วิธีแก้/ผลทดสอบอยู่ใน PR description และ
+`docs/storage-architecture.md` + `docs/data-integrity.md`
+ไม่ merge main ไม่ deploy ไม่ใช้เครดิตจริง ไม่เลือก LICENSE ไม่เริ่ม Stage 3

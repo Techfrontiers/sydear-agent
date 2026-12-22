@@ -1,4 +1,5 @@
 // Channel-independent. Commit a turn only after every tool request has a reply.
+import { fitImagesToBudget, stripUiFields } from "./attachments.js";
 import { anySignal, createTimeoutSignal, envTimeouts, isTimeoutError } from "./timeouts.js";
 
 export async function runTurn({
@@ -22,7 +23,9 @@ export async function runTurn({
       let content, toolCalls = [];
       try {
         ({ content, toolCalls = [] } = await chat({
-          messages: [{ role: "system", content: system }, ...history, ...turn],
+          // Older images are replaced by a note only in the outgoing request
+          // when the image data would exceed the gateway input limit.
+          messages: fitImagesToBudget(stripUiFields([{ role: "system", content: system }, ...history, ...turn])),
           tools: registry.schemas(), signal: anySignal([turnSignal, llmTimer.signal]), onDelta: onText,
         }));
       } catch (err) {
@@ -63,7 +66,7 @@ export async function runTurn({
         check();
         if (descriptor && registry.isCurrent && !registry.isCurrent(name, descriptor))
           throw new Error("ยกเลิกงาน เพราะเครื่องมือ " + name + " ถูกปิด ลบ หรือเปลี่ยนปลายทางแล้ว");
-        onTool(name);
+        let toolMedia = [];
         const toolTimer = createTimeoutSignal(limits.toolMs, "เครื่องมือหรือเครื่องใช้เวลานานเกินกำหนด");
         const toolSignal = anySignal([turnSignal, toolTimer.signal]);
         let output;
@@ -87,6 +90,11 @@ export async function runTurn({
         if (toolTimer.signal.aborted && !signal?.aborted)
           throw Object.assign(new Error("เครื่องมือหรือเครื่องใช้เวลานานเกินกำหนด"), { kind: "timeout" });
         check();
+        if (output && typeof output === "object" && typeof output.text === "string") {
+          toolMedia = Array.isArray(output.media) ? output.media : [];
+          output = output.text;
+        }
+        onTool(name, { media: toolMedia });
         turn.push({ role: "tool", tool_call_id: req.id, content: String(output).slice(0, 16000) });
       }
     }

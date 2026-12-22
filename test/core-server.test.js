@@ -465,3 +465,27 @@ test("settings toggle starts and stops that user's telegram bot", async t => {
   });
   assert.equal((await stopped.json()).telegram.state, "stopped");
 });
+
+test("chat proxy accepts large multimodal image bodies (over the old 1 MB limit)", async t => {
+  const ctx = await startCore(t, { authMode: "gateway" });
+  await fetch(ctx.origin + "/api/settings", {
+    method: "PUT",
+    headers: headers(ctx.origin, "sess-a", { "Content-Type": "application/json" }),
+    body: JSON.stringify({ sydearApiKey: SYDEAR_A, model: "glm-5.2" }),
+  });
+  const dataUrl = "data:image/png;base64," + "A".repeat(2_000_000);
+  const res = await fetch(ctx.origin + "/api/gateway/chat", {
+    method: "POST",
+    headers: headers(ctx.origin, "sess-a", { "Content-Type": "application/json" }),
+    body: JSON.stringify({ model: "glm-5.2", stream: true, messages: [{ role: "user", content: [
+      { type: "text", text: "ดูรูป" }, { type: "image_url", image_url: { url: dataUrl } }] }] }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /\[DONE\]/);
+  const tooBig = await fetch(ctx.origin + "/api/gateway/chat", {
+    method: "POST",
+    headers: headers(ctx.origin, "sess-a", { "Content-Type": "application/json" }),
+    body: JSON.stringify({ messages: [{ role: "user", content: "x".repeat(8_100_000) }] }),
+  });
+  assert.equal(tooBig.status, 413);
+});

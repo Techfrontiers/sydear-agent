@@ -46,7 +46,13 @@ export class ToolRegistry {
     let args = {};
     try { args = argsJson ? JSON.parse(argsJson) : {}; }
     catch { return `อาร์กิวเมนต์ของ ${name} ไม่ใช่ JSON ที่ถูกต้อง`; }
-    try { return String(await tool.run(args, signal)); }
+    try {
+      const result = await tool.run(args, signal);
+      // Tools may return { text, media } to hand images to the UI out of band.
+      if (result && typeof result === "object" && typeof result.text === "string")
+        return { text: result.text, media: Array.isArray(result.media) ? result.media : [] };
+      return String(result);
+    }
     catch (err) {
       const message = String(err?.message ?? err).replace(/Bearer\s+\S+/gi, "[redacted]")
         .replace(/\bibk_[A-Za-z0-9]+/g, "[redacted]");

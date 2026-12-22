@@ -2,6 +2,7 @@
 // Mutating actions stay behind per-call approval at the agent boundary.
 
 import { redactSecrets } from "./secrets.js";
+import { pngMedia } from "./attachments.js";
 import { envTimeouts } from "./timeouts.js";
 
 export const COMPUTE_WORKSPACE = "/data/home";
@@ -168,7 +169,14 @@ export function registerComputeTools(toolRegistry, provider, {
   }, async () => {
     const png = await provider.screenshot();
     if (!png) return "เครื่องนี้ไม่มีเดสก์ท็อปให้จับภาพ";
-    return `ได้ภาพหน้าจอ PNG ${png.byteLength} ไบต์`;
+    // The image goes to the UI through `media`; the model only sees this short
+    // text (never the base64, which would waste thousands of tokens).
+    const media = pngMedia(png);
+    if (!media) return `ได้ภาพหน้าจอ ${png.byteLength} ไบต์ แต่ไม่ใช่ไฟล์ PNG ที่แสดงได้`;
+    return {
+      text: `Captured PNG screenshot (${png.byteLength.toLocaleString("en-US")} bytes). Displayed to the user in chat.`,
+      media: [media],
+    };
   }, true);
 
   add("compute_pause", {

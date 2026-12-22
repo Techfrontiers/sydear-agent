@@ -471,3 +471,72 @@ test("regression: send button click sends a second message; user bubble right, a
   assert.notEqual(layout.bgColor, "rgba(0, 0, 0, 0)", "assistant avatar has a background");
   assert.match(layout.bgImage, /svg/);
 });
+
+test("browser: attach image + text file, send, previews, lightbox; mobile layout",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/`;
+  const dir = mkdtempSync(join(tmpdir(), "sydear-attach-"));
+  const pngPath = join(dir, "photo.png");
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(pngPath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+  const txtPath = join(dir, "<img src=x onerror=alert(1)>.txt");
+  writeFileSync(txtPath, "hello from file\n");
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable"); await send("DOM.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK.replace(
+    'last.content?.includes("STALL")',
+    '(typeof last.content === "string" ? last.content : JSON.stringify(last.content)).includes("STALL")')
+    .replace('last.role === "tool" ? { content: "mock success" }',
+      'Array.isArray(last.content) || String(last.content).includes("ไฟล์แนบ") ? { content: "เห็นไฟล์แนบแล้ว" } : last.role === "tool" ? { content: "mock success" }') });
+
+  for (const width of [1280, 360]) {
+    await send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: width < 640 });
+    await send("Page.navigate", { url: base });
+    await waitFor(`document.querySelectorAll('#model option').length === 9`, "load " + width);
+    await evaluate(`(() => { document.getElementById('toggleSettings').click();
+      document.getElementById('apiKey').value = 'mock-key'; document.getElementById('saveKey').click();
+      document.getElementById('toggleSettings').click(); })()`);
+    assert.equal(await evaluate("Boolean(document.getElementById('attachBtn'))"), true);
+    const doc = await send("DOM.getDocument");
+    const node = await send("DOM.querySelector", { nodeId: doc.result.root.nodeId, selector: "#attachInput" });
+    await send("DOM.setFileInputFiles", { nodeId: node.result.nodeId, files: [pngPath, txtPath] });
+    await waitFor(`document.querySelectorAll('#attachTray .attach-chip').length === 2`, "chips " + width);
+    assert.equal(await evaluate("document.getElementById('attachTray').hidden"), false);
+    assert.equal(await evaluate("document.querySelectorAll('#attachTray img[onerror], #attachTray script').length"), 0);
+    assert.equal(await evaluate("document.getElementById('send').classList.contains('inactive')"), false,
+      "send active with attachments and empty text");
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), true, "no overflow " + width);
+    const btnBox = await evaluate("JSON.stringify(document.getElementById('attachBtn').getBoundingClientRect())");
+    assert.ok(JSON.parse(btnBox).width >= 36, "attach button visible " + width);
+    await evaluate("document.getElementById('composer').requestSubmit()");
+    await waitFor(`document.body.innerText.includes('เห็นไฟล์แนบแล้ว')`, "reply " + width);
+    const body = await evaluate("JSON.stringify(window.__gatewayBodies.at(-1).messages.filter(m => m.role === 'user').at(-1).content)");
+    const content = JSON.parse(body);
+    assert.equal(Array.isArray(content), true);
+    assert.match(content[0].text, /hello from file/);
+    assert.equal(content[1].type, "image_url");
+    assert.match(content[1].image_url.url, /^data:image\/(png|jpeg);base64,/);
+    assert.equal(await evaluate("document.querySelectorAll('.msg.user .msg-attachments img').length"), 1);
+    assert.equal(await evaluate("document.querySelectorAll('.msg.user .msg-file').length"), 1);
+    assert.equal(await evaluate("document.querySelector('.msg.user .msg-file span:last-child').textContent.startsWith('<img src=x')"), true,
+      "filename rendered as text");
+    assert.equal(await evaluate("document.querySelectorAll('.msg.user img[src=x]').length"), 0);
+    assert.equal(await evaluate("document.getElementById('attachTray').hidden"), true);
+    // lightbox
+    await evaluate("document.querySelector('.msg.user .msg-attachments img').click()");
+    assert.equal(await evaluate("document.getElementById('lightbox').hidden"), false);
+    assert.match(await evaluate("document.getElementById('lightboxImg').src"), /^data:image\//);
+    assert.match(await evaluate("document.getElementById('lightboxDownload').getAttribute('download')"), /^sydear-image-/);
+    await evaluate("document.getElementById('lightboxClose').click()");
+    assert.equal(await evaluate("document.getElementById('lightbox').hidden"), true);
+    // remove chip
+    await send("DOM.setFileInputFiles", { nodeId: (await send("DOM.querySelector", { nodeId: (await send("DOM.getDocument")).result.root.nodeId, selector: "#attachInput" })).result.nodeId, files: [txtPath] });
+    await waitFor(`document.querySelectorAll('#attachTray .attach-chip').length === 1`, "chip again");
+    await evaluate("document.querySelector('#attachTray .chip-x').click()");
+    assert.equal(await evaluate("document.querySelectorAll('#attachTray .attach-chip').length"), 0);
+  }
+});

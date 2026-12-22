@@ -19,6 +19,11 @@ import { buildContext, createMemoryReviewState, resolveMemoryApproval } from "./
 import { migrateLegacyMemory, saveLegacyMemory } from "./legacy-migration.js";
 import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from "./core-client.js";
 import { renderMarkdownInto, copyButton } from "./markdown.js";
+import {
+  MAX_ATTACHMENTS, MAX_IMAGE_DIMENSION, MAX_IMAGE_SOURCE_BYTES, MAX_TEXT_FILE_BYTES, IMAGE_TARGET_CHARS,
+  buildUserContent, classifyFile, contentHasImages, contentImages, contentText, decodeTextBytes,
+  bytesToBase64, formatBytes, friendlyVisionError, isSafeImageDataUrl, safeFileName, sanitizeMedia, truncateTextFile,
+} from "./attachments.js";
 
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), inputEl = $("input"), sendBtn = $("send");
@@ -33,6 +38,7 @@ const COMPUTE_PROVIDER_STORAGE = "sydear-agent.compute-provider";
 const INSTABOX_KEY_STORAGE = "sydear-agent.instabox-key";
 const INSTABOX_MACHINE_STORAGE = "sydear-agent.instabox-machine";
 const history = []; // {role, content} — ไม่รวม system prompt
+const pendingAttachments = []; // { id, kind, name, bytes, dataUrl?, text?, truncated? }
 const coreClient = createCoreClient();
 const coreBoot = await coreClient.me();
 const coreMode = coreBoot.mode === "core";
@@ -436,6 +442,7 @@ function addMessage(role, text = "") {
   el.className = "msg " + role;
   el.rawText = text;
   el.textContent = text;
+  if (role === "user" && richDom()) renderUserMessage(el, text);
   if (role === "assistant" && richDom() && typeof el.replaceChildren === "function") {
     if (text.startsWith(TOOL_PREFIX)) decorateTool(el, text.slice(TOOL_PREFIX.length));
     else if (text && text !== "กำลังคิด…") renderAssistant(el, text);
@@ -714,6 +721,10 @@ async function openSession(id) {
   for (const message of history)
     if (message.role === "user" || (message.role === "assistant" && message.content))
       addMessage(message.role, message.content);
+    else if (message.role === "tool" && Array.isArray(message.media) && message.media.length) {
+      const card = addMessage("assistant", TOOL_PREFIX + (message.toolName || "compute_screenshot"));
+      attachMediaToTool(card, message.media);
+    }
   $("settings").classList.remove("open");
   renderSessions();
 }
@@ -737,7 +748,8 @@ $("reset").onclick = () => {
 $("composer").onsubmit = async e => {
   e.preventDefault();
   const text = inputEl.value.trim();
-  if (!text || current) return;
+  if ((!text && !pendingAttachments.length) || current) return;
+  const attachments = pendingAttachments.slice();
   const providerSettings = currentProviderSettings();
   const apiKey = providerSettings.apiKey;
   if (!apiKey) {
@@ -762,7 +774,12 @@ $("composer").onsubmit = async e => {
   $("settings").classList.remove("open");
   $("settings").inert = $("toggleSettings").disabled = true;
   inputEl.value = "";
-  addMessage("user", text);
+  pendingAttachments.length = 0;
+  renderAttachTray();
+  const userContent = buildUserContent(text, attachments);
+  const hadImages = contentImages(userContent).length > 0;
+  addMessage("user", userContent);
+  const turnMedia = [];
   let bubble;
   try {
     const skills = (await ready).filter(enabled);
@@ -811,7 +828,7 @@ $("composer").onsubmit = async e => {
       // revalidation, so the gateway request that leaves carries
       // exactly the verified memory text.
       dispatch: built => runTurn({
-        history, system: built.system, text, registry,
+        history, system: built.system, text: userContent, registry,
         signal: current.signal,
         timeouts,
         chat: async opts => {
@@ -851,13 +868,21 @@ $("composer").onsubmit = async e => {
             "\nเซิร์ฟเวอร์: " + descriptor.serverName + "\nเครื่องมือ: " + name + "\n" + args +
             "\nผลลัพธ์จะส่งกลับให้โมเดล");
         },
-        onTool: name => addMessage("assistant", "เรียกเครื่องมือ · " + name),
+        onTool: (name, info) => {
+          const card = addMessage("assistant", "เรียกเครื่องมือ · " + name);
+          if (info?.media?.length) {
+            attachMediaToTool(card, info.media);
+            turnMedia.push({ name, media: sanitizeMedia(info.media) });
+          }
+        },
       }),
     });
     const built = approval.built;
     renderMemoryIndicator(built);
     if (!approval.approved) {
       inputEl.value = text;
+      pendingAttachments.push(...attachments);
+      renderAttachTray();
       addMessage("error", approval.exhausted
         ? "ยังไม่ส่งข้อความ เพราะความจำเปลี่ยนต่อเนื่องระหว่างยืนยัน ตรวจตัวอย่างความจำแล้วกดส่งอีกครั้ง"
         : "ยังไม่ส่งข้อความ เพราะความจำเปลี่ยนไป ตรวจตัวอย่างความจำแล้วกดส่งอีกครั้ง");
@@ -867,16 +892,25 @@ $("composer").onsubmit = async e => {
     void result;
     if (persistOn()) {
       if (!activeSessionId)
-        activeSessionId = (await sessions.create(text.slice(0, 60))).id;
+        activeSessionId = (await sessions.create((text || contentText(userContent) || "ไฟล์แนบ").slice(0, 60))).id;
+      const turnMessages = history.slice(historyBefore).map(m => ({ ...m }));
+      // Persist screenshot previews on their tool messages (UI only; stripped
+      // from outgoing requests because only role/content/tool fields are sent... 
+      // the model never receives media).
+      for (const { name, media } of turnMedia) {
+        const slot = turnMessages.find(m => m.role === "tool" && !m.media &&
+          typeof m.content === "string" && (name !== "compute_screenshot" || m.content.startsWith("Captured PNG screenshot")));
+        if (slot) { slot.media = media; slot.toolName = name; }
+      }
       await sessions.appendTurn(activeSessionId,
         globalThis.crypto?.randomUUID?.() || String(Date.now()),
-        history.slice(historyBefore));
+        turnMessages);
       renderSessions();
     }
   } catch (err) {
     finishTools();
     if (bubble && (bubble.rawText ?? bubble.textContent) === "กำลังคิด…") bubble.remove();
-    addMessage("error", current.signal.aborted ? "หยุดแล้ว" : err.message);
+    addMessage("error", current.signal.aborted ? "หยุดแล้ว" : friendlyVisionError(err.message, { hadImages }));
   } finally {
     current = null;
     sendBtn.hidden = modelEl.disabled = $("reset").disabled = false;
@@ -907,7 +941,7 @@ function syncSendState() {
   if (!sendBtn) return;
   // Visual-only disabled state: a disabled submit button would make
   // form.requestSubmit() a no-op, and submit already ignores empty input.
-  const inactive = Boolean(current) || !inputEl.value.trim() || Boolean(inputEl.disabled);
+  const inactive = Boolean(current) || (!inputEl.value.trim() && !pendingAttachments.length) || Boolean(inputEl.disabled);
   // Only the unauthenticated gate may really disable the button.
   sendBtn.disabled = Boolean(inputEl.disabled);
   sendBtn.classList?.toggle?.("inactive", inactive);
@@ -992,6 +1026,275 @@ if (typeof MutationObserver === "function") {
   }
   syncStatusPills();
 }
+
+// ---------- Attachments (images + text files), screenshot preview, lightbox ----------
+let attachmentSeq = 0;
+const trayEl = $("attachTray"), attachBtn = $("attachBtn"), attachInput = $("attachInput");
+const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+
+function openLightbox(dataUrl, label) {
+  const box = $("lightbox"), img = $("lightboxImg"), dl = $("lightboxDownload");
+  if (!box || !img || !isSafeImageDataUrl(dataUrl)) return;
+  img.src = dataUrl;
+  img.alt = label || "รูปภาพ";
+  if (dl) {
+    dl.href = dataUrl;
+    const ext = dataUrl.slice(11, dataUrl.indexOf(";")).replace("jpeg", "jpg");
+    dl.setAttribute?.("download", "sydear-image-" + Date.now() + "." + ext);
+  }
+  box.hidden = false;
+  $("lightboxClose")?.focus?.();
+}
+function closeLightbox() {
+  const box = $("lightbox");
+  if (!box || box.hidden) return;
+  box.hidden = true;
+  $("lightboxImg")?.removeAttribute?.("src");
+}
+$("lightboxClose")?.addEventListener?.("click", closeLightbox);
+$("lightboxCloseBtn")?.addEventListener?.("click", closeLightbox);
+$("lightbox")?.addEventListener?.("click", event => { if (event.target === $("lightbox")) closeLightbox(); });
+globalThis.addEventListener?.("keydown", event => { if (event.key === "Escape") closeLightbox(); });
+
+function zoomableImage(dataUrl, label, className) {
+  const img = document.createElement("img");
+  if (!isSafeImageDataUrl(dataUrl)) return img;
+  img.src = dataUrl;
+  img.alt = label || "รูปภาพ";
+  img.title = "แตะเพื่อดูขนาดเต็ม";
+  if (className) img.className = className;
+  img.loading = "lazy";
+  img.tabIndex = 0;
+  img.setAttribute?.("role", "button");
+  img.addEventListener?.("click", () => openLightbox(dataUrl, label));
+  img.addEventListener?.("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault?.(); openLightbox(dataUrl, label); }
+  });
+  return img;
+}
+
+function fileChip(name, sizeText, onLight = false) {
+  const chip = document.createElement("span");
+  chip.className = "msg-file" + (onLight ? " on-light" : "");
+  const ico = document.createElement("span");
+  ico.className = "file-ico-inline";
+  ico.textContent = "📄";
+  const label = document.createElement("span");
+  label.textContent = safeFileName(name) + (sizeText ? " · " + sizeText : "");
+  chip.append(ico, label);
+  return chip;
+}
+
+// Split a stored user message into the typed text and attached file names
+// (file bodies are delimited by "[ไฟล์แนบ: name · size]" ... "[จบไฟล์แนบ: name]").
+function splitUserDisplay(content) {
+  const text = contentText(content);
+  const images = contentImages(content);
+  const files = [];
+  let visible = text;
+  const re = /\[ไฟล์แนบ: ([^\]\n]+?) · ([^\]\n]+?)\]/g;
+  const first = re.exec(text);
+  if (first && (first.index === 0 || text.slice(Math.max(0, first.index - 2), first.index) === "\n\n")) {
+    visible = text.slice(0, first.index).replace(/\n+$/, "");
+    files.push({ name: first[1], size: first[2] });
+    let m;
+    while ((m = re.exec(text))) files.push({ name: m[1], size: m[2] });
+  }
+  return { visible, images, files };
+}
+
+function renderUserMessage(el, content) {
+  const { visible, images, files } = splitUserDisplay(content);
+  el.rawText = visible;
+  if (!richDom() || typeof el.replaceChildren !== "function" || (!images.length && !files.length)) {
+    el.textContent = visible;
+    return;
+  }
+  const nodes = [];
+  if (visible) {
+    const span = document.createElement("span");
+    span.className = "msg-text";
+    span.textContent = visible;
+    nodes.push(span);
+  }
+  const box = document.createElement("div");
+  box.className = "msg-attachments";
+  for (const url of images) box.append(zoomableImage(url, "รูปที่แนบ"));
+  for (const f of files) box.append(fileChip(f.name, f.size));
+  nodes.push(box);
+  el.replaceChildren(...nodes);
+}
+
+function attachMediaToTool(el, media) {
+  const items = sanitizeMedia(media);
+  if (!el || !items.length || !richDom() || typeof el.append !== "function") return;
+  const wrap = document.createElement("div");
+  wrap.className = "tool-media";
+  for (const m of items) {
+    wrap.append(zoomableImage(m.dataUrl, m.label));
+    const cap = document.createElement("span");
+    cap.className = "media-cap";
+    cap.textContent = m.label + (m.bytes ? " · " + formatBytes(m.bytes) : "") + " · แตะรูปเพื่อดูขนาดเต็ม";
+    wrap.append(cap);
+  }
+  el.append(wrap);
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function renderAttachTray() {
+  if (!trayEl || typeof trayEl.replaceChildren !== "function") return;
+  trayEl.replaceChildren();
+  trayEl.hidden = pendingAttachments.length === 0;
+  for (const att of pendingAttachments) {
+    const chip = document.createElement("div");
+    chip.className = "attach-chip " + att.kind;
+    if (att.kind === "image") chip.append(zoomableImage(att.dataUrl, att.name));
+    else {
+      const ico = document.createElement("span");
+      ico.className = "file-ico";
+      ico.innerHTML = FILE_ICON; // static icon markup, no user data
+      chip.append(ico);
+    }
+    const meta = document.createElement("span");
+    meta.className = "chip-meta";
+    const name = document.createElement("span");
+    name.className = "chip-name";
+    name.textContent = att.name;
+    const size = document.createElement("span");
+    size.className = "chip-size";
+    size.textContent = (att.kind === "image" ? "รูปภาพ" : "ไฟล์") + " · " + formatBytes(att.bytes) +
+      (att.truncated ? " · ตัดเหลือ " + formatBytes(MAX_TEXT_FILE_BYTES) : "");
+    meta.append(name, size);
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "chip-x";
+    x.textContent = "×";
+    x.setAttribute?.("aria-label", "เอา " + att.name + " ออก");
+    x.onclick = () => {
+      const i = pendingAttachments.indexOf(att);
+      if (i >= 0) pendingAttachments.splice(i, 1);
+      renderAttachTray();
+      syncSendState();
+    };
+    chip.append(meta, x);
+    trayEl.append(chip);
+  }
+}
+
+function readAsDataUrl(blob) {
+  if (typeof FileReader !== "function" && typeof blob.arrayBuffer === "function")
+    return blob.arrayBuffer().then(buf => "data:" + (blob.type || "application/octet-stream") + ";base64," + bytesToBase64(new Uint8Array(buf)));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("อ่านไฟล์ไม่สำเร็จ"));
+    reader.readAsDataURL(blob);
+  });
+}
+function readAsBytes(blob) {
+  if (typeof FileReader !== "function" && typeof blob.arrayBuffer === "function")
+    return blob.arrayBuffer().then(buf => new Uint8Array(buf));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result));
+    reader.onerror = () => reject(new Error("อ่านไฟล์ไม่สำเร็จ"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("เปิดรูปไม่สำเร็จ"));
+    img.src = url;
+  });
+}
+
+// Resize to max 1600px and recompress (JPEG, or PNG when it stays small) so
+// uploads stay fast on mobile and fit the gateway input limit.
+async function canvasDataUrl(canvas, type, quality) {
+  if (typeof canvas.toDataURL === "function") return canvas.toDataURL(type, quality);
+  const blob = await canvas.convertToBlob({ type, quality });
+  return readAsDataUrl(blob);
+}
+
+async function compressImage(file) {
+  const original = await readAsDataUrl(file);
+  const img = await loadImage(original);
+  const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+  if (!w0 || !h0) throw new Error("เปิดรูปไม่สำเร็จ");
+  const canvasOk = typeof document.createElement("canvas").getContext === "function";
+  if (!canvasOk) {
+    if (isSafeImageDataUrl(original) && original.length <= IMAGE_TARGET_CHARS) return original;
+    throw new Error("เบราว์เซอร์นี้ย่อรูปไม่ได้ และรูปใหญ่เกินไป");
+  }
+  let scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(w0, h0));
+  let best = null;
+  for (let attempt = 0; attempt < 7; attempt++) {
+    const w = Math.max(1, Math.round(w0 * scale)), h = Math.max(1, Math.round(h0 * scale));
+    // document.createElement is typed by tag in browsers; the fallback covers
+    // minimal DOM doubles used by unit tests.
+    const canvas = typeof document.createElement("canvas").getContext === "function" && globalThis.OffscreenCanvas
+      ? new OffscreenCanvas(w, h) : document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    const keepAlpha = file.type === "image/png" || file.type === "image/gif" || file.type === "image/webp";
+    if (!keepAlpha) { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h); }
+    ctx.drawImage(img, 0, 0, w, h);
+    const candidates = [];
+    if (keepAlpha && scale === 1 && isSafeImageDataUrl(original)) candidates.push(original);
+    if (keepAlpha) candidates.push(await canvasDataUrl(canvas, "image/png"));
+    for (const q of [0.86, 0.72, 0.6]) candidates.push(await canvasDataUrl(canvas, "image/jpeg", q));
+    for (const c of candidates) {
+      if (!isSafeImageDataUrl(c)) continue;
+      if (!best || c.length < best.length) best = c;
+      if (c.length <= IMAGE_TARGET_CHARS) return c;
+    }
+    scale *= 0.75;
+  }
+  if (best && best.length <= IMAGE_TARGET_CHARS * 2) return best;
+  throw new Error("รูปใหญ่เกินไป ลองใช้รูปที่เล็กลง");
+}
+
+async function addFiles(fileList) {
+  const files = [...(fileList || [])];
+  const problems = [];
+  for (const file of files) {
+    if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+      problems.push("แนบได้สูงสุด " + MAX_ATTACHMENTS + " ไฟล์ต่อข้อความ");
+      break;
+    }
+    const kind = classifyFile(file);
+    const name = safeFileName(file.name || "ไฟล์");
+    try {
+      if (kind === "image") {
+        if (file.size > MAX_IMAGE_SOURCE_BYTES) throw new Error("ไฟล์รูปใหญ่เกิน " + formatBytes(MAX_IMAGE_SOURCE_BYTES));
+        const dataUrl = await compressImage(file);
+        pendingAttachments.push({ id: ++attachmentSeq, kind, name, bytes: file.size, dataUrl });
+      } else if (kind === "text") {
+        const raw = decodeTextBytes(await readAsBytes(file));
+        if (raw == null) throw new Error("ไม่ใช่ไฟล์ข้อความที่อ่านได้");
+        const cut = truncateTextFile(raw);
+        pendingAttachments.push({ id: ++attachmentSeq, kind, name, bytes: file.size,
+          text: cut.text, truncated: cut.truncated });
+      } else {
+        problems.push(name + ": รองรับเฉพาะรูป PNG/JPG/WebP/GIF และไฟล์ข้อความ/โค้ด/CSV/JSON");
+      }
+    } catch (err) {
+      problems.push(name + ": " + (err?.message || "อ่านไฟล์ไม่สำเร็จ"));
+    }
+  }
+  renderAttachTray();
+  syncSendState();
+  if (problems.length) showToast(problems.join(" · "));
+}
+
+attachBtn?.addEventListener?.("click", () => attachInput?.click?.());
+attachInput?.addEventListener?.("change", async () => {
+  const files = [...(attachInput.files || [])];
+  attachInput.value = "";
+  await addFiles(files);
+});
 
 // ---------- Mobile keyboard: keep header + composer inside the visible area ----------
 // Android Chrome resizes the layout via interactive-widget=resizes-content.

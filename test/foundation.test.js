@@ -15,7 +15,7 @@ test("nine unique gateway models, default first", () => {
 });
 
 test("gateway HTTP errors map to Thai next steps", async t => {
-  const cases = [[401, /คีย์ไม่ถูกต้อง/], [402, /เครดิตไม่พอ/], [403, /เครดิตไม่พอ/],
+  const cases = [[401, /คีย์ไม่ถูกต้อง/], [402, /เครดิตคงเหลือไม่เพียงพอ/], [403, /คีย์ถูกจำกัด/],
     [429, /เรียกถี่เกินเพดาน/], [500, /เกตเวย์ตอบกลับผิดพลาด \(500\)/]];
   for (const [status, pattern] of cases) {
     t.mock.method(globalThis, "fetch", () =>

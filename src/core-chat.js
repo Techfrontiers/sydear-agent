@@ -2,6 +2,7 @@
 // Used by Core Server and hosted Telegram bots. Never logs API keys.
 
 import { redactSecrets } from "./secrets.js";
+import { classifyCreditError, errorBodyText } from "./credit-errors.js";
 import { anySignal, createTimeoutSignal, envTimeouts } from "./timeouts.js";
 
 export function gatewayEndpoint(baseUrl, path) {
@@ -66,11 +67,16 @@ export async function streamInternalChat({
     let detail = "";
     try {
       const body = await res.json();
-      detail = redactSecrets(body?.error?.message || body?.message || "", extras);
+      detail = redactSecrets(errorBodyText(body), extras);
     } catch { /* ignore non-json */ }
+    const credit = classifyCreditError(res.status, detail);
+    if (credit) {
+      const err = Object.assign(new Error(credit.message), { kind: "quota", code: credit.code });
+      throw err;
+    }
     const err = new Error(
       res.status === 401 ? "คีย์ไม่ถูกต้องหรือหมดอายุ ลองตรวจคีย์ในตั้งค่าอีกครั้ง" :
-      res.status === 402 || res.status === 403 ? "เครดิตไม่พอหรือคีย์ถูกจำกัด เติมเครดิตที่ sydear.space แล้วลองใหม่" :
+      res.status === 403 ? "คีย์ถูกจำกัดสิทธิ์การใช้งาน กรุณาตรวจสอบคีย์ในหน้าตั้งค่า" :
       res.status === 429 ? "เรียกถี่เกินเพดาน รอสักครู่แล้วลองใหม่" :
       `เกตเวย์ตอบกลับผิดพลาด (${res.status})${detail ? " " + detail : ""}`,
     );

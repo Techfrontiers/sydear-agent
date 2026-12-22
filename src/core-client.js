@@ -1,3 +1,4 @@
+import { classifyCreditError } from "./credit-errors.js";
 // Browser helper for Core Server mode. No Node built-ins.
 
 import { ComputeError } from "./compute.js";
@@ -366,11 +367,22 @@ export async function streamCoreChat({
   });
   if (!res.ok) {
     let message = "เกตเวย์ตอบกลับผิดพลาด";
+    let bodyCode;
     try {
       const body = await res.json();
-      message = body.error || body.message || message;
+      message = (typeof body.error === "string" ? body.error : body.error?.message) || body.message || message;
+      bodyCode = body.code;
     } catch { /* keep default */ }
-    throw new Error(message);
+    const err = new Error(message);
+    const credit = bodyCode === "insufficient_credits"
+      ? { code: "insufficient_credits" }
+      : classifyCreditError(res.status, message);
+    if (credit) {
+      err.code = "insufficient_credits";
+      // Localize raw upstream text if an older server passed it through.
+      if (!/[ก-๙]/.test(message)) err.message = classifyCreditError(402, message).message;
+    }
+    throw err;
   }
   if (!res.body) throw new Error("เกตเวย์ไม่ได้ส่งข้อมูลกลับมา ลองใหม่อีกครั้ง");
 

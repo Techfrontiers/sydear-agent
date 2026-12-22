@@ -1589,3 +1589,42 @@ test("browser E2E: Core mode background jobs (dispatch, badge, complete, cancel,
   assert.equal(outgoing.length, 1, "assistant can never send on its own");
   await waitFor("!document.getElementById('draftsBadge').hidden", "pending draft badge for assistant draft");
 });
+
+test("browser E2E: 402 insufficient_credits shows formal Thai error bubble with SYDEAR Console top-up link",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  const creditMock = MOCK.replace(
+    'if (u.includes("sydear.space/v1/chat/completions")) {',
+    'if (u.includes("sydear.space/v1/chat/completions")) { return Response.json({ error: { message: "insufficient_credits: balance below estimated SPU for this request.", code: "insufficient_credits" } }, { status: 402 });');
+  assert.notEqual(creditMock, MOCK);
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: creditMock });
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Page.navigate", { url: base });
+  await waitFor("document.querySelectorAll('#model option').length === 9", "load");
+  await evaluate("document.getElementById('toggleSettings').click();" +
+    "document.getElementById('apiKey').value = 'mock-key';" +
+    "document.getElementById('saveKey').click();");
+  await evaluate("(() => { const i = document.getElementById('input'); i.value = 'สวัสดี';" +
+    "i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('send').click(); })()");
+  await waitFor("document.querySelector('#chat .msg.error')", "error bubble");
+  const info = await evaluate("(() => {" +
+    "const b = document.querySelector('#chat .msg.error');" +
+    "const a = b && b.querySelector('a.credit-topup-link');" +
+    "return { text: b ? b.textContent : '', href: a ? a.getAttribute('href') : null," +
+    "target: a ? a.getAttribute('target') : null, rel: a ? a.getAttribute('rel') : null," +
+    "label: a ? a.textContent : null, visible: a ? a.getBoundingClientRect().width > 0 : false };" +
+    "})()");
+  assert.ok(info.text.includes("เครดิตคงเหลือไม่เพียงพอสำหรับยอดกันไว้ล่วงหน้าของคำขอนี้ กรุณาเติมเครดิตหรือสลับไปใช้โมเดลที่ประหยัดกว่า"), info.text);
+  assert.ok(!info.text.includes("insufficient_credits"), "no raw upstream code");
+  assert.equal(info.href, "https://sydear.space/console/");
+  assert.equal(info.target, "_blank");
+  assert.match(info.rel || "", /noopener/);
+  assert.equal(info.label, "เติมเครดิตที่ SYDEAR Console");
+  assert.equal(info.visible, true);
+});

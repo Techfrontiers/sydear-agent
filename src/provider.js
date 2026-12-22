@@ -2,6 +2,7 @@
 // Custom base URLs are optional and stay off until the user enables them.
 
 import { redactSecrets } from "./secrets.js";
+import { classifyCreditError, errorBodyText } from "./credit-errors.js";
 import {
   DEFAULT_LLM_TIMEOUT_MS, anySignal, createTimeoutSignal, envTimeouts,
 } from "./timeouts.js";
@@ -34,8 +35,14 @@ export class ProviderError extends Error {
 
 function classifyHttp(status, detail) {
   if (status === 401) return new ProviderError("auth", "คีย์ไม่ถูกต้องหรือหมดอายุ ลองตรวจคีย์ในตั้งค่าอีกครั้ง");
-  if (status === 402 || status === 403)
-    return new ProviderError("quota", "เครดิตไม่พอหรือคีย์ถูกจำกัด เติมเครดิตที่ sydear.space แล้วลองใหม่");
+  const credit = classifyCreditError(status, detail);
+  if (credit) {
+    const err = new ProviderError("quota", credit.message);
+    err.code = credit.code;
+    return err;
+  }
+  if (status === 403)
+    return new ProviderError("quota", "คีย์ถูกจำกัดสิทธิ์การใช้งาน กรุณาตรวจสอบคีย์ในหน้าตั้งค่า");
   if (status === 429) return new ProviderError("rate_limit", "เรียกถี่เกินเพดาน รอสักครู่แล้วลองใหม่");
   if (status === 400) return new ProviderError("invalid_request", "คำขอไม่ถูกต้อง ตรวจโมเดลและข้อความแล้วลองใหม่");
   const extra = detail ? " " + detail : "";
@@ -123,9 +130,9 @@ export function createProvider({
       let detail = "";
       try {
         const body = await res.json();
-        detail = redactSecrets(body?.error?.message || body?.message || "", secrets);
+        detail = redactSecrets(errorBodyText(body), secrets);
       } catch { /* non-JSON error body */ }
-      throw classifyHttp(res.status, res.status >= 500 ? detail : "");
+      throw classifyHttp(res.status, res.status >= 500 || res.status === 402 || /insufficient/i.test(detail) ? detail : "");
     }
 
     if (!res.body) {

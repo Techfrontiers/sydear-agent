@@ -164,6 +164,64 @@ export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
       if (!res.ok) throw new Error(data.error || "สั่งรันงานตั้งเวลาไม่สำเร็จ");
       return data;
     },
+    async listSkills() {
+      const { res, data } = await request("/api/skills");
+      if (!res.ok) throw new Error(data.error || "โหลดคลังทักษะไม่สำเร็จ");
+      return data;
+    },
+    async createSkill(payload) {
+      const { res, data } = await request("/api/skills", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "สร้างทักษะไม่สำเร็จ");
+      return data;
+    },
+    async updateSkill(id, patch) {
+      const { res, data } = await request("/api/skills/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: patch,
+      });
+      if (!res.ok) throw new Error(data.error || "แก้ไขทักษะไม่สำเร็จ");
+      return data;
+    },
+    async deleteSkill(id) {
+      const { res, data } = await request("/api/skills/" + encodeURIComponent(id), {
+        method: "DELETE",
+      });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบทักษะไม่สำเร็จ");
+      return data;
+    },
+    async listVaultItems() {
+      const { res, data } = await request("/api/vault");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการห้องนิรภัยไม่สำเร็จ");
+      return data;
+    },
+    async createVaultItem(payload) {
+      const { res, data } = await request("/api/vault", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "บันทึกรายการห้องนิรภัยไม่สำเร็จ");
+      return data;
+    },
+    async updateVaultItem(id, patch) {
+      const { res, data } = await request("/api/vault/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: patch,
+      });
+      if (!res.ok) throw new Error(data.error || "แก้ไขรายการห้องนิรภัยไม่สำเร็จ");
+      return data;
+    },
+    async deleteVaultItem(id) {
+      const { res, data } = await request("/api/vault/" + encodeURIComponent(id), {
+        method: "DELETE",
+      });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบรายการห้องนิรภัยไม่สำเร็จ");
+      return data;
+    },
+    async revealVaultItem(id) {
+      const { res, data } = await request("/api/vault/" + encodeURIComponent(id) + "/reveal", {
+        method: "POST",
+        body: {},
+      });
+      if (!res.ok) throw new Error(data.error || "ไม่สามารถเปิดดูข้อมูลลับได้");
+      return data;
+    },
     async listRoutineRuns(id) {
       const { res, data } = await request("/api/routines/" + encodeURIComponent(id) + "/runs");
       if (!res.ok) throw new Error(data.error || "โหลดประวัติการทำงานไม่สำเร็จ");

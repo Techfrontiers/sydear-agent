@@ -627,6 +627,69 @@ export async function createCoreRuntime({
         return sendJson(res, 405, { error: "method_not_allowed" });
       }
 
+      // ---------- Skills Library ----------
+      if (path === "/api/skills" && method === "GET") {
+        return sendJson(res, 200, { skills: store.listSkills(userId) });
+      }
+      if (path === "/api/skills" && method === "POST") {
+        const body = await readJson(req);
+        return sendJson(res, 201, store.createSkill(userId, body));
+      }
+      const skillMatch = path.match(/^\/api\/skills\/([^/]+)$/);
+      if (skillMatch) {
+        let skillId;
+        try { skillId = decodeURIComponent(skillMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสทักษะไม่ถูกต้อง" }); }
+        if (method === "GET") {
+          const skill = store.getSkill(userId, skillId);
+          if (!skill) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { skill });
+        }
+        if (method === "PUT") {
+          const body = await readJson(req);
+          return sendJson(res, 200, store.updateSkill(userId, skillId, body));
+        }
+        if (method === "DELETE") {
+          const result = store.deleteSkill(userId, skillId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
+      // ---------- Encrypted Vault ----------
+      if (path === "/api/vault" && method === "GET") {
+        return sendJson(res, 200, { items: store.listVaultItems(userId) });
+      }
+      if (path === "/api/vault" && method === "POST") {
+        const body = await readJson(req);
+        return sendJson(res, 201, store.createVaultItem(userId, body));
+      }
+      const vaultRevealMatch = path.match(/^\/api\/vault\/([^/]+)\/reveal$/);
+      if (vaultRevealMatch) {
+        if (method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" });
+        let itemId;
+        try { itemId = decodeURIComponent(vaultRevealMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสรายการในห้องนิรภัยไม่ถูกต้อง" }); }
+        return sendJson(res, 200, store.revealVaultItem(userId, itemId));
+      }
+      const vaultMatch = path.match(/^\/api\/vault\/([^/]+)$/);
+      if (vaultMatch) {
+        let itemId;
+        try { itemId = decodeURIComponent(vaultMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสรายการในห้องนิรภัยไม่ถูกต้อง" }); }
+        if (method === "PUT") {
+          const body = await readJson(req);
+          return sendJson(res, 200, store.updateVaultItem(userId, itemId, body));
+        }
+        if (method === "DELETE") {
+          const result = store.deleteVaultItem(userId, itemId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
       return sendJson(res, 404, { error: "not_found" });
     } catch (err) {
       const status = err.status || 500;

@@ -382,7 +382,7 @@ test("stage 2.4 review: cross-tab memory sync, unseen-memory confirm, migration"
   assert.ok((await evaluate("window.__gatewayBodies.at(-1).messages[0].content"))
     .includes("ไซเดียร์"), "confirmed memory in request body");
   assert.equal(await evaluate(
-    "window.__confirmTexts.some(t => t.includes('ความจำเปลี่ยนไป'))"), true,
+    "window.__confirmTexts.some(t => t.includes('ยังไม่ได้ตรวจ'))"), true,
     "confirmation was required for cross-tab memory");
 
   // Unseen change: B writes IndexedDB directly, bypassing the sync
@@ -401,7 +401,7 @@ test("stage 2.4 review: cross-tab memory sync, unseen-memory confirm, migration"
   await waitFor(`document.body.innerText.includes('ยังไม่ส่งข้อความ')`, "declined unseen memory");
   assert.equal(await evaluate("window.__gatewayBodies.length"), bodiesBefore,
     "nothing sent with unseen memory");
-  assert.match(await evaluate("window.__confirmTexts.at(-1)"), /ความจำเปลี่ยนไป/);
+  assert.match(await evaluate("window.__confirmTexts.at(-1)"), /ยังไม่ได้ตรวจ/);
   assert.equal(await evaluate("document.getElementById('input').value"),
     "ฉันชื่ออะไร และใช้เวลาโซนไหน", "input restored after decline");
   // Confirming sends exactly the refreshed preview.

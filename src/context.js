@@ -105,3 +105,35 @@ export function createMemoryReviewState() {
     },
   };
 }
+
+// P1-08: approval is bound to a memory revision, never to a stale
+// snapshot. After the user confirms, context is rebuilt from the
+// latest state before any gateway request; if the revision changed
+// while the dialog was open and the sent set differs from what was
+// approved, that approval is void and the fresh set is confirmed
+// again. No lock is held while waiting for the user. A round cap
+// prevents an infinite confirmation loop under constant churn;
+// exhausting it approves nothing (caller sends no request).
+export async function resolveMemoryApproval({
+  review, build, confirm, query = "", maxRounds = 5,
+}) {
+  let built = await build();
+  review.noteLatest(built, query);
+  if (!review.needsConfirmation(built, query))
+    return { approved: true, built, rounds: 0 };
+  for (let round = 1; round <= maxRounds; round++) {
+    const ok = await confirm(built);
+    if (!ok) return { approved: false, built, rounds: round };
+    const approvedSent = built.sentRevision;
+    const rebuilt = await build();
+    review.noteLatest(rebuilt, query);
+    if (rebuilt.sentRevision === approvedSent) {
+      // Unchanged, or only irrelevant state changed: the sent set is
+      // exactly what the user approved.
+      review.markReviewed(rebuilt, query);
+      return { approved: true, built: rebuilt, rounds: round };
+    }
+    built = rebuilt; // stale approval void; confirm the fresh set
+  }
+  return { approved: false, built, rounds: maxRounds, exhausted: true };
+}

@@ -210,3 +210,128 @@ test("P1-07 never-reviewed memory requires confirmation; empty does not", async 
   assert.equal(review.needsConfirmation(built), true,
     "memory the user never inspected must be confirmed");
 });
+
+// P1-08: stale confirmation snapshot. Memory changing while the
+// confirmation dialog is open must void that approval; the final
+// outbound body is rebuilt from the latest state and re-confirmed
+// when it would send anything the user has not approved.
+import { resolveMemoryApproval } from "../src/context.js";
+
+async function approvalSetup() {
+  const store = await createMemoryStorage().init();
+  const mm = createMemoryManager(store, { owner: "alice" });
+  const row = await mm.add("ฉันชื่อไซเดียร์ ใช้เวลาไทย", { confirmed: true });
+  const review = createMemoryReviewState();
+  const query = "ฉันชื่ออะไร เวลาไทย";
+  const build = () => buildContext({ memories: mm, query });
+  return { mm, row, review, query, build };
+}
+
+for (const [label, mutate, absent] of [
+  ["delete", async ({ mm, row }) => mm.remove(row.id), /ไซเดียร์/],
+  ["disable", async ({ mm, row }) => mm.setEnabled(row.id, false), /ไซเดียร์/],
+  ["edit", async ({ mm, row }) => mm.update(row.id, "ฉันชื่อใหม่ ใช้เวลาไทย"), /ไซเดียร์/],
+  ["add", async ({ mm }) => mm.add("เวลาไทยเป็นโซนหลัก", { confirmed: true }), null],
+]) {
+  test(`P1-08 ${label} while confirmation open voids stale approval`, async () => {
+    const ctx = await approvalSetup();
+    const prompts = [];
+    let first = true;
+    const result = await resolveMemoryApproval({
+      review: ctx.review, build: ctx.build, query: ctx.query,
+      confirm: async built => {
+        prompts.push(built.previewText);
+        if (first) { first = false; await mutate(ctx); }
+        return true;
+      },
+    });
+    assert.equal(result.approved, true);
+    assert.equal(prompts.length, 2,
+      "changed revision requires a fresh confirmation");
+    const body = gatewayBody(result.built);
+    if (absent) assert.doesNotMatch(body, absent,
+      "stale snapshot memory not in final outbound body");
+    if (label === "edit") assert.match(body, /ชื่อใหม่/);
+    if (label === "add") assert.match(body, /โซนหลัก/);
+    assert.equal(ctx.review.needsConfirmation(result.built), false,
+      "final approved state becomes reviewed");
+  });
+}
+
+test("P1-08 scope change during confirmation rebuilds and re-asks", async () => {
+  const store = await createMemoryStorage().init();
+  const mm = createMemoryManager(store, { owner: "alice" });
+  await mm.add("งานเวลาไทย", { confirmed: true, scope: "work" });
+  await mm.add("ชื่อไซเดียร์ เวลาไทย", { confirmed: true });
+  const review = createMemoryReviewState();
+  let scopes = ["personal"];
+  let prompts = 0;
+  const result = await resolveMemoryApproval({
+    review, query: "เวลาไทย",
+    build: () => buildContext({ memories: mm, query: "เวลาไทย", scopes }),
+    confirm: async () => { prompts++; scopes = ["personal", "work"]; return true; },
+  });
+  assert.equal(result.approved, true);
+  assert.equal(prompts, 2, "scope-widened sent set needs fresh approval");
+  assert.match(gatewayBody(result.built), /งานเวลาไทย/);
+});
+
+test("P1-08 multiple consecutive revisions eventually settle, no infinite loop", async () => {
+  const ctx = await approvalSetup();
+  let prompts = 0;
+  const result = await resolveMemoryApproval({
+    review: ctx.review, build: ctx.build, query: ctx.query,
+    confirm: async () => {
+      prompts++;
+      if (prompts <= 3)
+        await ctx.mm.add(`เวลาไทยรอบ ${prompts}`, { confirmed: true });
+      return true;
+    },
+  });
+  assert.equal(result.approved, true);
+  assert.equal(prompts, 4);
+  assert.match(gatewayBody(result.built), /รอบ 3/);
+});
+
+test("P1-08 endless changes stop at cap and send nothing", async () => {
+  const ctx = await approvalSetup();
+  let prompts = 0;
+  const result = await resolveMemoryApproval({
+    review: ctx.review, build: ctx.build, query: ctx.query, maxRounds: 3,
+    confirm: async () => {
+      prompts++;
+      await ctx.mm.add(`เวลาไทยไม่หยุด ${prompts}`, { confirmed: true });
+      return true;
+    },
+  });
+  assert.equal(result.approved, false, "cap prevents infinite confirmation loop");
+  assert.equal(prompts, 3);
+});
+
+test("P1-08 user cancellation during revalidation sends nothing", async () => {
+  const ctx = await approvalSetup();
+  let prompts = 0;
+  const result = await resolveMemoryApproval({
+    review: ctx.review, build: ctx.build, query: ctx.query,
+    confirm: async () => {
+      prompts++;
+      if (prompts === 1) await ctx.mm.remove(ctx.row.id);
+      return prompts === 1; // approve stale, reject rebuilt
+    },
+  });
+  assert.equal(result.approved, false);
+  assert.equal(prompts, 2);
+  assert.doesNotMatch(gatewayBody(result.built), /ไซเดียร์/);
+});
+
+test("P1-08 unchanged reviewed state sends without any prompt", async () => {
+  const ctx = await approvalSetup();
+  ctx.review.markReviewed(await ctx.build(), ctx.query);
+  let prompts = 0;
+  const result = await resolveMemoryApproval({
+    review: ctx.review, build: ctx.build, query: ctx.query,
+    confirm: async () => { prompts++; return true; },
+  });
+  assert.equal(result.approved, true);
+  assert.equal(prompts, 0, "no redundant confirmation");
+});

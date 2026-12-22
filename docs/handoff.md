@@ -95,3 +95,21 @@
   browser cross-tab เดิมถือว่า DOM sync = เห็นแล้ว ตอนนี้ต้องยืนยันก่อนส่ง
 - ไม่ merge main ไม่ deploy ไม่ใช้เครดิตจริง ไม่เลือก LICENSE ไม่เริ่ม Stage 3
 - พร้อม Final Review เพื่อพิจารณาอนุมัติ Stage 3
+
+## Stage 2.4 Final Verification (HOLD FINAL APPROVAL)
+
+- P1-06 Finalize race: activation เป็นขั้นตอนสุดท้ายหลัง journal +
+  ลบต้นฉบับที่ตรวจแล้วเท่านั้น อีกแท็บอ่าน/ส่งสำเนาก่อนตรวจเสร็จไม่ได้
+  crash หลังลบต้นฉบับกู้คืนจาก journal finalize ครั้งเดียว
+  save/delete intent ที่รอ lock ระหว่าง migration supersede สำเนาที่ย้าย
+- P1-07/P1-08 Approval integrity: approval ผูกกับเนื้อหาความจำที่ส่งจริง
+  แบบ exact comparison ไม่ใช้ hash 32-bit อีก query/scope เปลี่ยนจนเลือก
+  ความจำที่ยังไม่ตรวจ = ต้องยืนยันใหม่ ตรวจซ้ำครั้งสุดท้ายที่ dispatch
+  boundary แล้วเรียก dispatch ทันทีโดยไม่มี await คั่น ปฏิเสธ = ไม่ dispatch
+- ผลทดสอบ: `npm test` ผ่าน 84 ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน)
+  เบราว์เซอร์จริง Chromium ผ่าน 4/4 `npm run check` ผ่าน Docker/CI ดูใน PR #6
+  (เครื่องท้องถิ่นไม่มี Docker ยืนยันจาก CI เท่านั้น)
+- Assertion ที่เปลี่ยนพร้อมเหตุผล: typing query ใหม่สถานะเดิมเดิมคาด
+  ไม่ต้องยืนยัน ตอนนี้ชุดที่ส่งต่างจากที่ตรวจ = ต้องยืนยันตาม requirement
+- LICENSE เสนอ Apache-2.0 แต่ยังไม่อนุมัติ ไม่เพิ่มไฟล์ รอ Final Approval
+  จากมังคุด ไม่ merge ไม่เริ่ม Stage 3

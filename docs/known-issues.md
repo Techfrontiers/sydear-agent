@@ -67,3 +67,19 @@
   — แยก latest ออกจาก reviewed state
 - กดยืนยันหลังความจำเปลี่ยนระหว่างกล่องยืนยันเปิดอยู่ แล้วส่ง snapshot
   เก่าที่มีข้อมูลถูกลบ/ปิดไปแล้ว — revision-bound approval + revalidate
+
+## แก้แล้วใน Stage 2.4 Final Verification
+
+- สำเนา migration เปิดใช้ก่อนตรวจต้นฉบับครั้งสุดท้าย อีกแท็บส่งออกได้
+  ก่อนตรวจเสร็จ — activation หลัง journal + ลบต้นฉบับเท่านั้น
+- Query/scope เปลี่ยนเลือกความจำที่ยังไม่ตรวจโดยอาศัย approval เดิม
+- Approval ผูกกับ hash 32-bit ที่ชนกันได้ และ snapshot หลัง revalidation
+  เปลี่ยนก่อน gateway request — exact content + dispatch-boundary check
+
+## ความเสี่ยงที่เหลือ (Final Verification)
+
+- เบราว์เซอร์ไม่มี Web Locks: save/delete ผ่าน UI ยกเลิก journal ที่กำลัง
+  ย้ายได้ แต่การแก้ localStorage โดยตรงนอก UI ในหน้าต่างแคบระหว่าง
+  ตรวจต้นฉบับครั้งสุดท้ายกับลบต้นฉบับยังไม่มี atomicity ข้ามแท็บ
+- การลบความจำหลัง request ออกจากเครื่องแล้วเรียกคืนไม่ได้ ระบบตรวจ
+  เนื้อหาที่ dispatch boundary เป็นจุดสุดท้ายก่อนส่งเท่านั้น

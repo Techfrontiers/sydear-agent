@@ -91,3 +91,16 @@ Stage 1 + 1.1 — Foundation & Validation ทดสอบบน Node.js v24.22.1
 | P1-08 ลบ/ปิด/แก้/เพิ่ม/เปลี่ยน scope ระหว่างกล่องยืนยัน, revision ต่อเนื่องหลายรอบ, เพดานวงวน, ยกเลิกระหว่าง revalidate, สถานะเดิมไม่ถาม | ผ่าน ตรวจ final outbound body ทุกกรณี |
 | เบราว์เซอร์จริง Chromium | ผ่าน 4/4 ชุด browser (opt-in) รวม multi-tab |
 | เทสต์รวม | `npm test` ผ่าน 75, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |
+
+## Stage 2.4 Final Verification
+
+| การทดสอบ | ผล |
+|---|---|
+| P1-06 finalize window: อีกแท็บสร้าง context/ส่งระหว่าง finalize + ลบต้นฉบับ | ผ่าน สำเนาไม่เข้า gateway body ก่อนตรวจเสร็จ (ก่อนแก้ส่งได้จริง) |
+| P1-06 crash หลังลบต้นฉบับก่อน activation, journal recovery | ผ่าน finalize ครั้งเดียว ไม่หาย ไม่ซ้ำ pending ไม่เข้า context |
+| P1-06 delete/edit intent รอ lock ระหว่าง migration | ผ่าน intent ชนะสำเนาที่ย้าย ชุดเก่าไม่ถูกส่ง |
+| P1-07 query/scope เปลี่ยนเลือกความจำที่ยังไม่ตรวจ สถานะเดิม | ผ่าน ต้องยืนยันใหม่ (ก่อนแก้ไม่ถาม) |
+| P1-08 hash collision จำลอง revision เท่ากันเนื้อหาต่างกัน | ผ่าน exact content comparison ไม่ approve ข้ามเนื้อหา |
+| P1-08 เปลี่ยนหลัง revalidation ก่อน dispatch, ปฏิเสธ | ผ่าน dispatch เฉพาะเนื้อหาตรวจสุดท้าย ปฏิเสธ = 0 dispatch |
+| เบราว์เซอร์จริง Chromium multi-tab | ผ่าน 4/4 (opt-in) |
+| เทสต์รวม | `npm test` ผ่าน 84, ข้าม browser opt-in 4 (ไม่นับเป็นผ่าน), `npm run check` ผ่าน |

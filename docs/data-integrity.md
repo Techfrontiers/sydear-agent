@@ -100,3 +100,24 @@ Migration schema ล้มเหลว rollback ไม่ครึ่งทา�
   แล้วไม่ส่งอะไรเลย
 - **ลบความจำ ≠ ลบประวัติแชท:** ข้อความใน UI และกล่องยืนยันระบุชัดว่า
   ลบความจำระยะยาวไม่ลบประวัติในห้องสนทนา และลบห้องสนทนาไม่ลบความจำ
+
+## Stage 2.4 Final Verification
+
+- **Activation ordering (P1-06):** pending copies -> ตรวจต้นฉบับ ->
+  เขียน migration journal -> ตรวจซ้ำ -> ลบต้นฉบับ -> activate ->
+  ล้าง journal สำเนาจึงอ่าน/ส่งไม่ได้ก่อนการตรวจเสร็จสิ้น Crash แต่ละ
+  ขั้นกู้คืนได้: ก่อน journal retry claim, journal+ต้นฉบับอยู่ resume,
+  journal+ต้นฉบับหาย finalize จาก journal ครั้งเดียว, activate แล้วแต่
+  journal ยังอยู่ recovery ล้าง journal, ไม่มี journal+ต้นฉบับหายทิ้ง
+  pending orphan Attempt ID มาจากเนื้อหา snapshot (SHA-256) แท็บที่ย้าย
+  ชุดเดียวกันใช้ attempt เดียวกัน ไม่แย่ง journal กัน Save/delete ผ่าน UI
+  ใช้ lock เดียวกันและบันทึก intent ตอนคลิก: intent ที่รอระหว่าง
+  migration supersede สำเนาที่ย้าย และ save ขณะ journal ค้างยกเลิก
+  attempt นั้น (เส้นทางไม่มี Web Locks)
+- **Exact-content approval (P1-07/P1-08):** approval เปรียบเทียบ
+  `memoryText` ที่จะส่งจริงแบบตรงตัว ไม่ใช้ hash 32-bit อีกต่อไป
+  query/scope เปลี่ยนจนชุดที่ส่งต่างจากที่ตรวจ = ยืนยันใหม่เสมอแม้สถานะ
+  เดิม หลังยืนยันสร้าง context ใหม่ ชุดเปลี่ยน = approval หมดผลและถาม
+  ชุดใหม่ (รวมชุดว่าง) ก่อน dispatch ตรวจซ้ำอีกครั้งและเรียก dispatch
+  ทันทีโดยไม่มี await คั่น เนื้อหาที่ออกจากเครื่องคือเนื้อหาที่เพิ่งตรวจ
+  ปฏิเสธหรือครบเพดานรอบ = ไม่มี gateway request

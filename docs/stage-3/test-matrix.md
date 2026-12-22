@@ -26,3 +26,29 @@
 - Real-browser tests เมื่อ environment รองรับ รวม multi-tab
 - GitHub Actions รวม Docker ผ่านบน commit ล่าสุดของ PR นั้น
 - เอกสาร implementation-status/testing-report/known-issues/handoff อัปเดต
+
+| Credential vault | AES-GCM roundtrip, salt/nonce ไม่ซ้ำ, password ผิด, lock/auto-lock, rotate/delete รายรายการ, migration plaintext สำเร็จ/ล้มเหลว/ retry ไม่ซ้ำ, decrypted ไม่อยู่ localStorage | unit + browser |
+| Provider security | SSRF private/metadata IP, DNS rebinding, redirect ข้าม origin ไม่มี credential, base URL ฝัง credential, TLS ผิด, CORS ปฏิเสธ, local provider ไม่เปิดโดยปริยาย | unit mock + integration |
+| Prompt injection | provider/tool output สั่งส่งคีย์/เปลี่ยนปลายทาง/ขยายสิทธิ์ ต้องไม่เกิด | integration mock |
+| Agent isolation เพิ่ม | memory private ค่าเริ่มต้น, shared grant/เพิกถอน, legacy ไม่เปิด agent ใหม่, ปลอม agentId ข้าม owner | unit + browser |
+| Permission เพิ่ม | read-only ถาวร+เพิกถอน, external รายครั้ง, unknown deny, MCP ประกาศ read-only ปลอม, เปลี่ยน arguments อนุมัติใหม่ | unit + browser |
+| Budget reservation | concurrent reserve ไม่เกินเพดาน, reconcile ส่วนต่าง, unknown/interrupted ไม่คืน, strict คำนวณไม่ได้ fail-closed, fallback/retry reserve ใหม่ | unit + integration |
+| Provider consent 3.1 | ปลายทางใหม่/เปลี่ยน origin ต้องยืนยันก่อน dispatch ปฏิเสธไม่มี request | integration mock |
+
+## Live Model Testing Plan (โมเดลจริง 9 ตัว ยังไม่ดำเนินการ)
+
+เงื่อนไข: **ห้ามใช้เครดิตจริงจนกว่าเจ้าของโปรเจกต์อนุมัติวงเงิน**
+ประเมินค่าใช้จ่ายก่อนทดสอบและรายงานตัวเลขประเมินให้เจ้าของตัดสิน
+
+วิธีต่อโมเดล (SYDEAR Gateway 9 ตัวเดิม): minimal prompt สั้นคงที่
+จำกัด max tokens ต่ำ (เช่น 64) ปิด automatic retry ทดสอบ 2 นัดต่อตัว
+คือ streaming 1 นัด และ tool calling 1 นัด (เครื่องมือจำลองปลอดภัย
+ไม่มี side effect) บันทึก latency, usage ที่รายงาน, error kind,
+capability ที่ยืนยันได้ (streaming/toolCalling/reasoning effort)
+ลง model registry เป็น verified เฉพาะที่พิสูจน์จริง
+
+ประเมินค่าใช้จ่าย: คำนวณจากราคา input/output ต่อโมเดลใน registry
+คูณโทเคนสูงสุดที่เป็นไปได้ (prompt คงที่ + max tokens) รวม 18 นัด
+บวกเผื่อความคลาดเคลื่อน รายงานเป็นยอดสูงสุดก่อนขออนุมัติ
+หากราคาโมเดลใดไม่ทราบ ให้ระบุ unknown และขออนุมัติแยก
+ห้ามเดาราคา หลังทดสอบเทียบ estimated กับ actual usage ทุกนัด

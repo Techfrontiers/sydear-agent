@@ -36,3 +36,49 @@
 19. ทุกช่วง 3.1–3.6 มี scope, dependencies, acceptance, tests, rollback
 20. ไม่มี LICENSE จนกว่าเจ้าของอนุมัติ ไม่ deploy production ใน Stage 3
     โดยไม่มีคำสั่งแยก
+
+## Credential Vault
+21. Browser vault ใช้ Web Crypto AES-256-GCM กุญแจจาก master password
+    salt/nonce ถูกต้อง ไม่เก็บ master password/decrypted key ลง localStorage
+22. Lock/Unlock/Auto-lock ทำงาน ล็อกแล้ว dispatch ที่ต้องใช้ credential
+    ถูกปฏิเสธพร้อมข้อความไทย ไม่ fallback ไป plaintext
+23. Credential แยกตาม provider+account ลบ/rotate รายรายการได้
+    migration จาก plaintext ตรวจถอดเทียบสำเร็จก่อนลบต้นฉบับเท่านั้น
+24. UI ระบุข้อจำกัด XSS ขณะปลดล็อกชัด SYDEAR Account Token ไม่ใช่
+    dependency บังคับ ระบบครบโดยไม่มีบัญชี SYDEAR
+
+## Provider Security
+25. Custom base URL ผ่าน validation, remote บังคับ https + TLS validation
+    ไม่มี insecure mode, URL ฝัง credential ถูกปฏิเสธ
+26. Self-host SSRF guard ปฏิเสธ private/link-local/metadata IP
+    DNS rebinding ถูกจับที่ IP เชื่อมจริงทุกครั้งรวม redirect
+27. Redirect ข้าม origin ไม่พก credential เด็ดขาด credential ไม่ถูก
+    forward ข้าม origin ทาง fallback/health/listModels
+28. Local provider เปิดเฉพาะตั้งค่า+อนุมัติชัดเจน ไม่ลดมาตรฐาน remote
+    CORS ปฏิเสธแสดงข้อจำกัดไทย ไม่แนะนำลดความปลอดภัยเบราว์เซอร์
+29. Provider/tool output ที่มี prompt injection ไม่ขยาย permission
+    ไม่เปลี่ยนปลายทาง ไม่เปิดเผย credential
+30. Provider consent มีผลตั้งแต่ Stage 3.1 ปลายทางใหม่/เปลี่ยน origin
+    ต้องยืนยันก่อน dispatch
+
+## Agent Isolation / Permission (เพิ่มเติม)
+31. Agent memory private โดยค่าเริ่มต้น shared เฉพาะ grant ชัดเจน
+    legacy memory ไม่เปิดให้ agent ใหม่ อ่านอัตโนมัติ
+32. Agent ID จาก UI ไม่ใช่ authorization ทุก storage access ตรวจ
+    owner+agent scope ปลอม agentId ข้าม owner/agent อ่านไม่ได้
+33. Read-only ถาวรได้ภายใต้ scope เพิกถอนได้ external side effects
+    ยืนยันรายครั้ง unknown default deny ไม่เชื่อ MCP read-only declaration
+34. เปลี่ยน descriptor/destination/arguments การอนุมัติเดิมหมดผล
+
+## Budget Reservation
+35. Concurrent requests รวมกันไม่เกินเพดานเพราะ reserve ก่อน dispatch
+    แบบ atomic reconcile กับ actual usage ถูกต้อง
+36. Usage unknown/interrupted ไม่คืน reservation อัตโนมัติ
+    estimated กับ actual แยกแสดง strict คำนวณเพดานไม่ได้ fail-closed
+37. Fallback/retry reserve ใหม่ทุกครั้ง หลบ budget policy ไม่ได้
+
+## Live Model Testing / Repository
+38. โมเดลจริง 9 ตัวทดสอบตามแผน test-matrix.md เฉพาะเมื่อเจ้าของอนุมัติ
+    วงเงิน ประเมินค่าใช้จ่ายก่อน บันทึก latency/usage/error/capability
+39. Merge PR #2–#7 ตาม Merge Plan ที่มังคุดอนุมัติ CI success บน head
+    ล่าสุด ณ เวลา merge ทุกตัว ไม่ใช้ผล commit เก่า

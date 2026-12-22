@@ -61,3 +61,44 @@ tool calling, vision/audio (ถ้ามี), reasoning effort ที่รอ�
 โมเดลที่ประกาศว่าไม่รองรับ tool calling และต้องเตือนเมื่อยังไม่ยืนยันจริง
 โมเดล SYDEAR เดิม 9 ตัวคงอยู่ครบ สถานะ tool calling รายตัวยัง unverified
 จนกว่าจะทดสอบจริงแบบจำกัดเครดิตโดยได้รับอนุญาต
+
+## Provider Consent (มีผลตั้งแต่ Stage 3.1)
+
+- ปลายทาง provider ใหม่หรือเปลี่ยน base URL/origin: ผู้ใช้ต้องยืนยัน
+  ชัดเจนก่อน dispatch ครั้งแรก แสดง origin ปลายทางและข้อมูลที่จะส่ง
+  ไม่เลื่อนไป Stage 3.4
+- เปลี่ยน origin หลังยืนยัน การยืนยันเดิมหมดผล ต้องยืนยันใหม่
+- fallback ไปปลายทางอื่นต้องอยู่ในคู่ที่อนุมัติล่วงหน้าเท่านั้น (ดูหัวข้อ Fallback)
+
+## Provider Security
+
+- **Custom base URL validation**: รับเฉพาะ URL รูปถูกต้อง scheme
+  `https` สำหรับ remote เสมอ ปฏิเสธ URL ที่มี credential ฝัง
+  (`user:pass@`), fragment, หรือ host ที่ resolve ไม่ได้ตอนตั้งค่า
+  แสดง origin ที่ normalize แล้วให้ผู้ใช้ยืนยัน
+- **TLS validation**: ตรวจใบรับรองตามมาตรฐาน ห้ามปิดการตรวจ
+  (ไม่มีตัวเลือก insecure สำหรับ remote) ใบรับรองผิด/หมดอายุ = error
+  ชนิด network พร้อมข้อความไทย ไม่ fallback เงียบ
+- **SSRF (self-host)**: server-side request ไป provider ต้องปฏิเสธ
+  ปลายทาง private/link-local/metadata IP (เช่น 169.254.169.254)
+  เป็นค่าเริ่มต้น รวมถึงหลัง resolve DNS ทุกครั้งที่เชื่อมต่อใหม่
+- **DNS rebinding**: resolve แล้วตรวจ IP ที่จะเชื่อมจริง ผูกการเชื่อมกับ
+  IP ที่ตรวจแล้ว (หรือตรวจซ้ำหลัง resolve) ห้ามเชื่อชื่อ host อย่างเดียว
+  redirect/การเชื่อมใหม่ต้องตรวจซ้ำทุกครั้ง
+- **Redirect**: ห้ามส่ง credential ข้าม origin ผ่าน redirect เด็ดขาด
+  redirect ข้าม origin ให้ตัด header credential ออกและถือเป็นปลายทางใหม่
+  ที่ต้องยืนยัน หรือปฏิเสธเลยตามนโยบายเริ่มต้นคือปฏิเสธ redirect
+  ข้าม origin สำหรับ request ที่มี credential
+- **Credential forwarding**: credential ของ provider หนึ่งห้ามถูกส่งไป
+  origin อื่นไม่ว่าทางใด รวมถึง fallback, health check, listModels
+- **Local provider**: localhost/LAN (เช่น Ollama ในเครื่อง) เปิดได้เฉพาะ
+  ตั้งค่าและอนุมัติอย่างชัดเจนแยกธง `local: true` พร้อมคำเตือน
+  การเปิด local ไม่ลดมาตรฐาน remote (remote ยังบังคับ https/TLS/SSRF guard)
+- **Browser CORS**: browser เรียก provider ตรงได้เฉพาะปลายทางที่เปิด CORS
+  ให้ origin ของแอป หาก CORS ปฏิเสธให้แสดง error ไทยบอกข้อจำกัด
+  ห้ามแนะนำให้ปิดความปลอดภัยเบราว์เซอร์ ทางเลือกคือ self-host proxy
+  ที่ผู้ใช้ควบคุมเองพร้อม SSRF guard ข้างต้น
+- **Prompt injection จาก provider/tool output**: คำตอบ provider และ
+  ผลเครื่องมือเป็นข้อมูลไม่น่าเชื่อถือ ห้ามตีความเป็นคำสั่งระบบ ห้ามขยาย
+  permission, เปลี่ยนปลายทาง, หรือเปิดเผย credential ตามเนื้อหาเหล่านั้น
+  tool call ที่ provider เสนอยังต้องผ่าน permission policy เดิมทุกครั้ง

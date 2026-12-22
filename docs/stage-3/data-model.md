@@ -13,11 +13,22 @@ migration รุ่น 3 แบบเติมอย่างเดียว ไ
 | `models` | ownerId หรือ `system` | providerId, modelId, capabilities, pricing?, verifiedStatus | ค่าเริ่มต้นจาก registry ในโค้ด ผู้ใช้แก้ทับได้ |
 | `agents` | ownerId | profile ตาม agent-spec | ไม่มี credential |
 | `usage` | ownerId | agentId, sessionId, providerId, modelId, tokensIn/out?, cost?, status, at | usage ไม่ทราบ = null ไม่เดา |
-| `credentials` | ownerId | เฉพาะ metadata: ref, label, providerId, createdAt, lastHealth | ค่าจริงอยู่ vault แยก ไม่ลง collection นี้ |
+| `credentials` | ownerId | เฉพาะ metadata: ref, label, providerId, accountId, createdAt, lastHealth | ค่าจริงอยู่ Encrypted Vault แยก ไม่ลง collection นี้ |
+| `memoryGrants` | ownerId | memoryId/scope, granteeAgentId, grantedAt | shared memory เฉพาะ grant ชัดเจนเท่านั้น |
+| `budgetReservations` | ownerId | agentId, turnId, estimatedTokens/cost, status (reserved/reconciled/unknown/held), actualUsageRef? | reserve ก่อน dispatch ห้ามคืนอัตโนมัติเมื่อ usage ไม่ยืนยัน |
 
 ระเบียนเดิมเพิ่มฟิลด์แบบ optional: `sessions.agentId`,
-`turns.providerId/modelId/usageRef`, `memories.agentId?` (ว่าง = ใช้ร่วม
-ตาม scope เดิม) การอ่านระเบียนเก่าที่ไม่มีฟิลด์ต้องทำงานเหมือนเดิม
+`turns.providerId/modelId/usageRef`, `memories.agentId`
+(แก้ให้ตรง agent-spec.md: **agent memory เป็น private โดยค่าเริ่มต้น**
+ไม่มีความหมาย "ว่าง = ใช้ร่วม" อีกต่อไป)
+
+- Legacy memory ที่ไม่มี agentId: migration กำหนดให้ agent ค่าเริ่มต้น
+  ตัวเดียวตอนอัปเกรด ไม่เปิดให้ agent ใหม่ภายหลังอ่านอัตโนมัติ
+  แชร์ต่อได้เฉพาะผ่าน `memoryGrants` ที่ผู้ใช้สร้างเอง
+- ทุก storage access ตรวจ `ownerId + agentId` ที่ชั้น storage/application
+  agent ID จาก UI ไม่ใช่หลักฐาน authorization ต้องตรวจสิทธิ์ owner ทุกครั้ง
+- usage แยก estimated (จาก reservation) กับ actual (provider รายงาน)
+  usage ไม่ทราบเก็บ null พร้อมสถานะ unknown ไม่เดาตัวเลข
 
 ## Model Capability
 

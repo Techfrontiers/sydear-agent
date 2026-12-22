@@ -19,6 +19,9 @@ import { createTelegramManager } from "./telegram-manager.js";
 import { createRoutineScheduler } from "./routines.js";
 import { MAX_ACTIVE_JOBS, createJobRunner } from "./jobs.js";
 import { createConnectorService } from "./connectors.js";
+import {
+  CONSOLE_URL, SPU_RATE_NOTE, approxThb, bangkokIso, identitySystemPrompt,
+} from "./identity.js";
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -137,6 +140,10 @@ function originAllowed(req, authMode) {
   return authMode === "local";
 }
 
+function identityView(identity) {
+  return { agent_name: identity.agentName, agent_persona: identity.agentPersona };
+}
+
 function loginPayload(loginUrl) {
   return { error: "unauthorized", loginUrl };
 }
@@ -224,7 +231,11 @@ export async function createCoreRuntime({
     } catch {
       nowLabel = new Date(routineNow()).toISOString();
     }
-    let sys = `คุณคือผู้ช่วย AI ของ SYDEAR Agent ที่กำลังดำเนินงานตั้งเวลาอัตโนมัติ\nชื่องาน: ${routine.name}\nเวลาปัจจุบัน (${tz}): ${nowLabel}\nกรุณาตอบอย่างกระชับ ชัดเจน และตรงตามคำสั่งของผู้ใช้`;
+    const who = store.getIdentity(settings.userId);
+    let sys = identitySystemPrompt({
+      agentName: who.agentName, agentPersona: who.agentPersona,
+      model: settings.model || MODELS[0], now: new Date(routineNow()), withTools: false,
+    }) + `\nขณะนี้คุณกำลังดำเนินงานตั้งเวลาอัตโนมัติ\nชื่องาน: ${routine.name}\nเวลาปัจจุบัน (${tz}): ${nowLabel}\nกรุณาตอบอย่างกระชับ ชัดเจน และตรงตามคำสั่งของผู้ใช้`;
     if (Array.isArray(memories) && memories.length) {
       const lines = memories.slice(0, 30).map(m => "- " + m.text).join("\n");
       sys += `\n\nความจำส่วนตัวของผู้ใช้:\n${lines}`;
@@ -301,7 +312,11 @@ export async function createCoreRuntime({
     } catch {
       nowLabel = new Date(jobNow()).toISOString();
     }
-    let sys = `คุณคือผู้ช่วย AI ของ SYDEAR Agent ที่กำลังทำงานเบื้องหลังตามคำสั่งของผู้ใช้\nชื่องาน: ${job.title}\nเวลาปัจจุบัน (Asia/Bangkok): ${nowLabel}\nกรุณาตอบอย่างครบถ้วน ชัดเจน และตรงตามคำสั่งของผู้ใช้`;
+    const who = store.getIdentity(settings.userId);
+    let sys = identitySystemPrompt({
+      agentName: who.agentName, agentPersona: who.agentPersona,
+      model: settings.model || MODELS[0], now: new Date(jobNow()), withTools: false,
+    }) + `\nขณะนี้คุณกำลังทำงานเบื้องหลังตามคำสั่งของผู้ใช้\nชื่องาน: ${job.title}\nเวลาปัจจุบัน (Asia/Bangkok): ${nowLabel}\nกรุณาตอบอย่างครบถ้วน ชัดเจน และตรงตามคำสั่งของผู้ใช้`;
     if (Array.isArray(memories) && memories.length) {
       const lines = memories.slice(0, 30).map(m => "- " + m.text).join("\n");
       sys += `\n\nความจำส่วนตัวของผู้ใช้:\n${lines}`;
@@ -492,6 +507,57 @@ export async function createCoreRuntime({
             telegram: telegram.getUserBotStatus(userId),
           });
         }
+      }
+
+      if (path === "/api/identity" && method === "GET") {
+        return sendJson(res, 200, identityView(store.getIdentity(userId)));
+      }
+
+      if (path === "/api/identity" && method === "PUT") {
+        const body = await readJson(req);
+        const patch = {};
+        for (const [snake, camel] of [["agent_name", "agentName"], ["agent_persona", "agentPersona"]]) {
+          const value = body[snake] !== undefined ? body[snake] : body[camel];
+          if (value === undefined) continue;
+          if (value !== null && typeof value !== "string")
+            return sendJson(res, 400, { error: "รูปแบบข้อมูลตัวตนของผู้ช่วยไม่ถูกต้อง" });
+          // null resets the field to its default.
+          patch[camel] = value === null ? "" : value;
+        }
+        return sendJson(res, 200, identityView(store.saveIdentity(userId, patch)));
+      }
+
+      // Live, secret-free account summary for the account_status tool. The credit
+      // balance comes from the same Gateway /v1/auth/me lookup that authenticate()
+      // just performed with the user's own session cookie (no new auth flow).
+      if (path === "/api/account-status" && method === "GET") {
+        const priv = store.getPrivate(userId);
+        const who = store.getIdentity(userId);
+        const spu = user.creditBalance == null || user.creditBalance === "" ? NaN : Number(user.creditBalance);
+        const credit = Number.isFinite(spu) ? spu : null;
+        const routinesList = store.listRoutines(userId);
+        return sendJson(res, 200, {
+          email: user.email || "",
+          user_id: user.user_id,
+          credit_balance_spu: credit,
+          approx_thb: approxThb(credit),
+          thb_note: SPU_RATE_NOTE,
+          console_url: CONSOLE_URL,
+          agent_name: who.agentName,
+          agent_persona: who.agentPersona,
+          features: {
+            memories_count: store.listMemories(userId).filter(m => m.enabled).length,
+            skills_count: store.listSkills(userId).filter(sk => sk.enabled).length,
+            routines_enabled: routinesList.filter(r => r.enabled).length,
+            routines_total: routinesList.length,
+            active_jobs_count: store.countActiveJobs(userId),
+            connectors_count: store.listConnectors(userId).filter(c => c.enabled).length,
+            has_gateway_key: Boolean(priv.sydearApiKey),
+            has_instabox_key: Boolean(priv.instaboxApiKey),
+            telegram_connected: telegram.getUserBotStatus(userId).state === "running",
+          },
+          server_time_bangkok: bangkokIso(new Date()),
+        });
       }
 
       if (path === "/api/gateway/issue-key" && method === "POST") {

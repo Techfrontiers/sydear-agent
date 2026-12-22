@@ -17,6 +17,8 @@ nginx -> Core Server 127.0.0.1:8080
         |-- GET  /api/health                 สาธารณะ
         |-- GET  /api/me                     ตรวจสมาชิก
         |-- GET/PUT /api/settings            ตั้งค่ารายผู้ใช้ (คีย์ถูกปิดบัง)
+        |-- GET/PUT /api/identity            ชื่อและบุคลิกของผู้ช่วยรายผู้ใช้ (agent_name ไม่เกิน 40, agent_persona ไม่เกิน 500 ตัวอักษร)
+        |-- GET /api/account-status          สรุปบัญชีแบบสด (เครดิต SPU จาก Gateway, ฟีเจอร์ที่เปิดอยู่) ไม่มีคีย์หรือข้อมูลลับ
         |-- POST /api/gateway/issue-key      ออกคีย์ผ่าน Gateway
         |-- POST /api/gateway/chat           พร็อกซี SSE
         |-- /api/compute/*                   พร็อกซี InstaBox

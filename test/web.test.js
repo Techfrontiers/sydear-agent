@@ -66,8 +66,8 @@ test("settings, memory, separate credentials and remote approval", async () => {
     if (!remote) {
       const data = JSON.parse(opts.body);
       assert.match(data.messages[0].content, /test memory/);
-      // Auto-learning is ON by default, so the local memory tools are offered too.
-      assert.deepEqual(data.tools.map(t => t.function.name), ["demo__now", "memory_save", "memory_forget"]);
+      // Auto-learning is ON by default, so the local memory tools (and account_status) are offered too.
+      assert.deepEqual(data.tools.map(t => t.function.name), ["demo__now", "memory_save", "memory_forget", "account_status"]);
     }
   }
   assert.ok(![...storage.values()].includes("mcp-secret"));

@@ -549,6 +549,20 @@
     <p class="card-link">จัดการบัญชี เครดิต และคีย์ API ได้ที่ <a class="ext-link" href="https://sydear.space/console/" target="_blank" rel="noopener noreferrer">SYDEAR Console</a></p>
   </div></details>
 
+  <details class="card" id="identityPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span><span class="ttl">ตัวตนของผู้ช่วย<small>ตั้งชื่อและสไตล์การตอบของผู้ช่วย AI</small></span></summary>
+  <div class="card-body">
+    <div class="row">
+      <label for="agentName">ชื่อผู้ช่วย</label>
+      <input id="agentName" type="text" maxlength="40" placeholder="SYDEAR Agent" autocomplete="off">
+    </div>
+    <div class="row">
+      <label for="agentPersona">บุคลิกหรือสไตล์การตอบ (ไม่บังคับ)</label>
+      <textarea id="agentPersona" maxlength="500" rows="3" placeholder="เช่น ตอบกระชับ เป็นกันเอง ใช้ภาษาไทยเป็นหลัก"></textarea>
+    </div>
+    <p class="sync-note core-only" role="status">ตัวตนของผู้ช่วยจะซิงค์กับเซิร์ฟเวอร์เมื่อเข้าสู่ระบบ และใช้ค่าเดียวกันได้จากทุกอุปกรณ์</p>
+    <div class="row"><button id="saveIdentity" type="button">บันทึกตัวตนของผู้ช่วย</button> <span class="pill" id="identityState" role="status"></span></div>
+  </div></details>
+
   <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="ttl">ห้องสนทนา<small>บันทึกและเปิดประวัติแชท</small></span></summary>
   <div class="card-body">
     <label class="switch"><input type="checkbox" id="persistHistory">

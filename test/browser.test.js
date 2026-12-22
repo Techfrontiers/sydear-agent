@@ -1706,3 +1706,87 @@ test("browser E2E: newer /api/version reloads the page once (no loop); same vers
   assert.equal(await evaluate("window.__marker2"), "after-reload");
   assert.ok(versionHits >= 3);
 });
+
+test("browser E2E: Core mode agent identity syncs across devices, prompt carries it, account_status runs without a popup",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const { createCoreRuntime } = await import("../src/core-server.js");
+  const { createServer } = await import("node:http");
+  const { rmSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "sydear-browser-identity-"));
+  const bodies = [];
+  const gw = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    bodies.push(data);
+    const last = data.messages.at(-1);
+    const delta = last.role === "tool" ? { content: "ตรวจบัญชีแล้ว" }
+      : { tool_calls: [{ index: 0, id: "acct1", function: { name: "account_status", arguments: "{}" } }] };
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write("data: " + JSON.stringify({ choices: [{ delta, finish_reason: "stop" }] }) + "\n\n");
+    res.end("data: [DONE]\n\n");
+  });
+  const gwPort = await new Promise(resolve => gw.listen(0, "127.0.0.1", () => resolve(gw.address().port)));
+  const runtime = await createCoreRuntime({
+    env: { SYDEAR_CORE_AUTH_MODE: "local", SYDEAR_CORE_MASTER_KEY: "55".repeat(32),
+      SYDEAR_GATEWAY_INTERNAL_URL: "http://127.0.0.1:" + gwPort },
+    dbPath: join(dir, "core.db"), startRoutines: false, log: { warn() {}, error() {} },
+  });
+  runtime.store.saveSydearKey("local-owner", "sk-syd-browser-identity-mock-0001");
+  runtime.store.createMemory("local-owner", { text: "ผู้ใช้ชอบคำตอบสั้น" });
+  const corePort = await new Promise(resolve => runtime.server.listen(0, "127.0.0.1", () => resolve(runtime.server.address().port)));
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(async () => { proc.kill(); gw.close(); await runtime.close(); rmSync(dir, { recursive: true, force: true }); });
+  await send("Page.enable"); await send("Runtime.enable");
+  const ready = "document.body?.dataset?.appReady === '1' && document.querySelectorAll('#model option').length > 1";
+  await send("Page.navigate", { url: "http://127.0.0.1:" + corePort + "/" });
+  await waitFor(ready, "loaded");
+
+  // Formal Thai section with the required labels.
+  const labels = await evaluate("(() => ({ title: document.querySelector('#identityPanel .ttl').textContent," +
+    "name: document.querySelector('label[for=agentName]').textContent," +
+    "persona: document.querySelector('label[for=agentPersona]').textContent," +
+    "ph: document.getElementById('agentName').placeholder," +
+    "ph2: document.getElementById('agentPersona').placeholder }))()");
+  assert.match(labels.title, /^ตัวตนของผู้ช่วย/);
+  assert.equal(labels.name, "ชื่อผู้ช่วย");
+  assert.equal(labels.persona, "บุคลิกหรือสไตล์การตอบ (ไม่บังคับ)");
+  assert.equal(labels.ph, "SYDEAR Agent");
+  assert.equal(labels.ph2, "เช่น ตอบกระชับ เป็นกันเอง ใช้ภาษาไทยเป็นหลัก");
+
+  await evaluate("document.getElementById('toggleSettings').click();" +
+    "document.getElementById('agentName').value = 'แพนด้า';" +
+    "document.getElementById('agentPersona').value = 'ตอบกระชับ เป็นกันเอง';" +
+    "document.getElementById('saveIdentity').click();");
+  await waitFor("document.getElementById('identityState').textContent === 'บันทึกตัวตนของผู้ช่วยแล้ว'", "identity saved");
+  assert.deepEqual(runtime.store.getIdentity("local-owner"), { agentName: "แพนด้า", agentPersona: "ตอบกระชับ เป็นกันเอง" });
+
+  // "Another device": empty localStorage, identity comes back from the server.
+  await evaluate("localStorage.clear()");
+  await send("Page.navigate", { url: "http://127.0.0.1:" + corePort + "/" });
+  await waitFor(ready + " && document.getElementById('agentName').value === 'แพนด้า'", "identity synced");
+  assert.equal(await evaluate("document.getElementById('agentPersona').value"), "ตอบกระชับ เป็นกันเอง");
+
+  await evaluate("document.getElementById('model').value = 'glm-5.3-flash';" +
+    "document.getElementById('model').dispatchEvent(new Event('change'));" +
+    "const i = document.getElementById('input'); i.value = 'เครดิตเหลือเท่าไหร่';" +
+    "i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('send').click();");
+  await waitFor("document.querySelector('#chat .msg.assistant:last-child')?.textContent.includes('ตรวจบัญชีแล้ว')", "final answer");
+  assert.equal(await evaluate("!!document.querySelector('.swal2-popup')"), false, "no permission popup for account_status");
+
+  assert.equal(bodies.length, 2);
+  const system = bodies[0].messages[0].content;
+  assert.match(system, /คุณคือ แพนด้า/);
+  assert.ok(system.includes("ตอบกระชับ เป็นกันเอง"));
+  assert.ok(system.includes("glm-5.3-flash"));
+  assert.match(system, /ห้ามเรียก compute_status เพื่อดูเครดิต/);
+  assert.ok(bodies[0].tools.some(x => x.function.name === "account_status"));
+  const status = JSON.parse(bodies[1].messages.at(-1).content);
+  assert.equal(status.agent_name, "แพนด้า");
+  assert.equal(status.active_model, "glm-5.3-flash");
+  assert.equal(status.credit_balance_spu, null);
+  assert.equal(status.features.memories_count, 1);
+  assert.equal(status.features.has_gateway_key, true);
+  assert.ok(!JSON.stringify(status).includes("sk-syd-browser-identity-mock"));
+});
+

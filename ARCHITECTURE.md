@@ -18,6 +18,10 @@
 - src/mcp.js supports remote HTTPS MCP 2025-03-26 tools over JSON or SSE, up to ten list pages. No stdio, OAuth or automatic reconnection. Treat tool descriptions and outputs as untrusted. Only connect trusted endpoints. Tool metadata reaches the gateway before execution approval.
 - channels/telegram.js is a single-owner polling adapter. It never reads browser credentials. Only the bundled clock is available. A dedicated worker, durable job store and permissions are future work.
 
+## Computer / BYOC (planned)
+
+The optional [BYOC plan](docs/BYOC.md) connects an agent to compute paid for and controlled by its user. A user-run worker owns provider credentials, checks job permissions, and reconciles machine state independently of the browser. Model billing stays separate. The current Telegram container does not grant machine access.
+
 ## ห่อเป็นแอป / Wrapping as an app
 
 | ขั้น | วิธี | ได้อะไร |

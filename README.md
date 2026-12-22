@@ -76,6 +76,7 @@ qwen-SEA-LION-v5-397b-a17b-plus
 - [x] Streaming chat, bounded agent loop, bundled skill toggles, remote MCP tools
 - [x] Editable browser memory and private self-hosted Telegram adapter
 - [ ] Verify live tool support per model, metering and spending limits
+- [ ] [Computer · Bring Your Own Compute (BYOC)](docs/BYOC.md) — optional user-owned cloud sandbox or VPS, billed separately from model usage
 - [ ] Persistent sessions, permission policies and audited scheduled jobs
 - [ ] Skill registry, isolated local runner, PWA and native packaging
 

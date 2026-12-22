@@ -30,8 +30,7 @@
 
 ## ยังค้างอยู่
 
-- **ไม่มีไฟล์ LICENSE** ทั้งที่ประกาศเป็นโอเพนซอร์ส — ต้องให้เจ้าของโปรเจกต์
-  เลือกสัญญาอนุญาตก่อนเผยแพร่กว้าง (Stage 1 ไม่เลือกแทน)
+- LICENSE เป็น AGPL-3.0-only ตามที่เจ้าของเลือกแล้ว
 - Docker build/container ยืนยันจาก CI แล้ว แต่ยังไม่ smoke test
   ด้วย config จริงบน VPS แยกต่างหาก
 - โมเดลแต่ละตัวยังไม่ยืนยัน tool calling กับ gateway จริง
@@ -39,7 +38,8 @@
 - ประวัติถาวรเป็น opt-in: เว็บปิดเป็นค่าเริ่มต้น Telegram ต้องตั้ง SYDEAR_PERSIST_HISTORY=1
 - MCP: ไม่มี stdio, OAuth, reconnect อัตโนมัติ และต้องเปิด CORS ฝั่ง server
 - Telegram: process เดียวต่อ token; คำตอบที่ส่งไม่สำเร็จจะไม่ถูกส่งซ้ำอัตโนมัติ (กัน side effect ซ้ำเมื่อยืนยันผลไม่ได้) ผู้ใช้ถามใหม่ได้
-- BYOC เป็นแผนเท่านั้น ยังไม่มีโค้ด
+- ComputeProvider `local` ยังไม่ทำใน 3.1; `instabox` บนเว็บอาจติด CORS ของ api.instabox.sh ให้ใช้ Telegram/self-host
+- BYOC/`local` ยังไม่ครบตาม docs/BYOC.md
 - PWA มี manifest แต่ยังไม่มี service worker และไอคอน
 
 ## แก้แล้วใน Stage 2.4

@@ -124,6 +124,40 @@
     <p>ความจำที่จะส่งให้โมเดลกับข้อความถัดไป:</p>
     <pre id="memoryPreview">ไม่มี</pre>
   </details>
+  <details><summary>เครื่องทำงาน · Computer</summary>
+    <p>ค่าเริ่มต้นคือไม่ต่อเครื่อง แชท ความจำ สกิล และ MCP ใช้ได้โดยไม่มีค่าเครื่อง
+    ถ้าต้องการเครื่อง ให้สมัคร InstaBox free tier เอง แล้วใส่ <code>INSTABOX_API_KEY</code>
+    รูปแบบ <code>ibk_...</code> คีย์นี้แยกจากคีย์ SYDEAR และถูกส่งเฉพาะในหัวข้อ
+    <code>X-API-Key</code> ไปที่ api.instabox.sh ดูคู่มือใน repo ที่ docs/instabox-setup-th.md</p>
+    <div class="row">
+      <label for="computeProvider">ผู้ให้บริการเครื่อง</label>
+      <select id="computeProvider" aria-label="ผู้ให้บริการเครื่อง">
+        <option value="none">none · ไม่ต่อเครื่อง</option>
+        <option value="instabox">instabox · เครื่องของคุณ</option>
+      </select>
+    </div>
+    <div class="row">
+      <input id="instaboxKey" type="password" autocomplete="off" aria-label="InstaBox API key"
+             placeholder="ibk_... เก็บในเบราว์เซอร์นี้เท่านั้น">
+      <input id="instaboxMachine" type="text" aria-label="รหัสเครื่อง InstaBox"
+             placeholder="รหัสเครื่อง m_... ถ้ามีอยู่แล้ว">
+      <button id="saveCompute" type="button">บันทึกเครื่อง</button>
+      <button class="ghost" id="pauseCompute" type="button">พักเครื่อง</button>
+    </div>
+    <p id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0</p>
+  </details>
+  <details><summary>ขั้นสูง · ปลายทางโมเดลกำหนดเอง</summary>
+    <p>ค่าเริ่มต้นใช้ SYDEAR Gateway ที่ https://sydear.space/v1 เปิดตัวเลือกนี้เฉพาะเมื่อต้องการ
+    OpenAI-compatible endpoint อื่น ระบบจะยืนยัน origin ก่อนใช้ และไม่ส่งคีย์ตาม redirect ข้ามโดเมน</p>
+    <label class="row"><input type="checkbox" id="customProvider"> ใช้ปลายทางกำหนดเอง</label>
+    <div class="row">
+      <input id="customBaseUrl" type="text" aria-label="Custom base URL" placeholder="https://example.com/v1">
+      <input id="customKey" type="password" autocomplete="off" aria-label="Custom provider key"
+             placeholder="คีย์ของปลายทางนี้ แยกจากคีย์ SYDEAR">
+      <button id="saveAdvanced" type="button">บันทึกปลายทาง</button>
+    </div>
+    <p id="advancedState" role="status">ใช้ SYDEAR Gateway ตามค่าเริ่มต้น</p>
+  </details>
   <details><summary>เครื่องมือภายนอก · MCP</summary>
     <p>เชื่อมต่อเฉพาะเซิร์ฟเวอร์ที่ไว้ใจได้และเปิด CORS เครื่องมือและผลลัพธ์จะส่งให้โมเดล การเชื่อมต่อมีผลจนกว่าจะโหลดหน้าใหม่</p>
     <div id="servers"></div>

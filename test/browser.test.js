@@ -12,7 +12,11 @@ const candidates = [process.env.CHROME_BIN,
   `${process.env.HOME}/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell`,
   `${process.env.HOME}/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome`,
   "/usr/bin/chromium", "/usr/bin/google-chrome"].filter(Boolean);
-const chromeBin = candidates.find(p => existsSync(p));
+// Opt-in: SYDEAR_BROWSER_TEST=1 npm test (real Chromium + mock services).
+// CI runners may have a browser binary but no display/sandbox setup, so the
+// default suite must not depend on it.
+const chromeBin = process.env.SYDEAR_BROWSER_TEST === "1"
+  ? candidates.find(p => existsSync(p)) : null;
 
 const MOCK = `
 window.__confirmTexts = []; window.__confirmResult = false; window.__gatewayBodies = [];

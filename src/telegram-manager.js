@@ -18,6 +18,7 @@ export function createTelegramManager({
   createChat,
   fetchImpl = globalThis.fetch,
   instaboxBaseUrl,
+  getIdentity = null,
   log = console,
 } = {}) {
   const bots = new Map();
@@ -101,6 +102,8 @@ export function createTelegramManager({
         signal: controller.signal,
         fetchImpl,
         instaboxBaseUrl,
+        // Looked up on every Telegram turn: no bot restart needed for identity changes.
+        getIdentity: getIdentity ? () => getIdentity(id) : undefined,
       });
     } catch (err) {
       const lastError = redactSecrets(err?.message || "เริ่มบอท Telegram ไม่สำเร็จ", extras);

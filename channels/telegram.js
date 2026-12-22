@@ -11,6 +11,7 @@ import {
   computeSystemPrompt, createComputeProvider, readComputeConfig, registerComputeTools,
 } from "../src/compute.js";
 import "../src/compute-instabox.js";
+import { normalizeAgentName, telegramSystemPrompt } from "../src/identity.js";
 
 export function createBot(env, request = fetch, chat = streamChat, store = null, options = {}) {
   const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner,
@@ -20,6 +21,12 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
   if (!token || !providerConfig.apiKey || !/^[1-9]\d*$/.test(owner) || !allowedModels.includes(model))
     throw new Error("Check TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, SYDEAR_API_KEY and SYDEAR_MODEL");
   const timeouts = readTimeouts(env);
+  // Live identity (agent name and persona) is looked up on every turn, so a
+  // change saved in Web Settings applies without restarting the bot.
+  const lookupIdentity = async () => {
+    try { return (await options.getIdentity?.()) || {}; }
+    catch { return {}; }
+  };
   const computeConfig = readComputeConfig(env);
   const compute = createComputeProvider({
     provider: computeConfig.provider,
@@ -174,17 +181,20 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
       return;
     }
     if (text === "/start") {
-      await send("SYDEAR Agent พร้อมให้บริการแล้ว ท่านสามารถสอบถามเวลา หรือใช้คำสั่ง /reset เพื่อล้างประวัติการสนทนา");
+      const who = await lookupIdentity();
+      await send(normalizeAgentName(who.agentName) + " พร้อมให้บริการแล้ว ท่านสามารถสอบถามเวลา หรือใช้คำสั่ง /reset เพื่อล้างประวัติการสนทนา");
       await markDone(updateId);
       return;
     }
     let answer;
     const historyBefore = history.length;
+    const who = await lookupIdentity();
     try {
       const result = await runTurn({
         text, history, registry,
-        system: "คุณคือ SYDEAR Agent ตอบภาษาของผู้ใช้ ใช้ local_clock เมื่อถามเวลา" +
-          computeSystemPrompt(compute),
+        system: telegramSystemPrompt({
+          agentName: who.agentName, agentPersona: who.agentPersona, computeText: computeSystemPrompt(compute),
+        }),
         timeouts, approve: (name, args, descriptor) => approveTelegram(name, args, descriptor, send),
         chat: opts => chat({
           ...opts, apiKey: providerConfig.apiKey, model,

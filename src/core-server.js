@@ -19,6 +19,7 @@ import { createTelegramManager } from "./telegram-manager.js";
 import { createRoutineScheduler } from "./routines.js";
 import { MAX_ACTIVE_JOBS, createJobRunner } from "./jobs.js";
 import { createConnectorService } from "./connectors.js";
+import { fetchPublicWebPage, searchPublicWeb } from "./web-tools.js";
 import {
   CONSOLE_URL, SPU_RATE_NOTE, approxThb, bangkokIso, identitySystemPrompt,
 } from "./identity.js";
@@ -194,6 +195,9 @@ export async function createCoreRuntime({
   jobTimeoutMs,
   connectorFetchImpl,
   connectorLookup,
+  webFetchImpl,
+  webLookup,
+  webRateLimit = 30,
   buildVersion: buildVersionOption,
 } = {}) {
   const buildVersion = String(buildVersionOption || computeBuildVersion(root));
@@ -209,6 +213,7 @@ export async function createCoreRuntime({
 
   const telegram = createTelegramManager({
     request: telegramRequest,
+    getIdentity: userId => store.getIdentity(userId),
     fetchImpl,
     instaboxBaseUrl,
     log,
@@ -365,6 +370,17 @@ export async function createCoreRuntime({
       fetchImpl,
       baseUrl: instaboxBaseUrl,
     });
+  }
+
+  // Built-in web tools: per-user sliding window (default 30 calls per minute).
+  const webCalls = new Map();
+  function webRateLimited(userId) {
+    const now = Date.now();
+    const recent = (webCalls.get(userId) || []).filter(t => now - t < 60_000);
+    if (recent.length >= webRateLimit) { webCalls.set(userId, recent); return true; }
+    recent.push(now);
+    webCalls.set(userId, recent);
+    return false;
   }
 
   async function syncTelegram(userId) {
@@ -558,6 +574,26 @@ export async function createCoreRuntime({
           },
           server_time_bangkok: bangkokIso(new Date()),
         });
+      }
+
+      // Built-in web tools. Authenticated, origin-checked (POST), never cached.
+      if ((path === "/api/web/search" || path === "/api/web/fetch") && method === "POST") {
+        const body = await readJson(req, 20_000);
+        if (webRateLimited(userId))
+          return sendJson(res, 429, { error: "เรียกใช้เครื่องมือเว็บถี่เกินไป กรุณารอสักครู่แล้วลองใหม่อีกครั้ง" });
+        if (path === "/api/web/search") {
+          if (typeof body.query !== "string" || !body.query.trim())
+            return sendJson(res, 400, { error: "กรุณาระบุคำค้นหา" });
+          return sendJson(res, 200, await searchPublicWeb(body.query, {
+            limit: body.limit, fetchImpl: webFetchImpl || globalThis.fetch,
+          }));
+        }
+        if (typeof body.url !== "string" || !body.url.trim())
+          return sendJson(res, 400, { error: "กรุณาระบุ URL" });
+        return sendJson(res, 200, await fetchPublicWebPage(body.url, {
+          maxChars: body.maxChars, fetchImpl: webFetchImpl || globalThis.fetch,
+          ...(webLookup ? { lookupImpl: webLookup } : {}),
+        }));
       }
 
       if (path === "/api/gateway/issue-key" && method === "POST") {

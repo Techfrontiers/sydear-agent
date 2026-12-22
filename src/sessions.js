@@ -105,6 +105,19 @@ export function createSessionManager(store, { owner, channel }) {
         return false;
       });
     },
+    // Every session of this owner with its messages (one pass over the turns),
+    // used by the chat-history search (title + message body).
+    async corpus() {
+      const list = await manager.list();
+      const turns = (await store.list("turns", owner)).filter(t => t.channel === channel)
+        .sort((a, b) => a.seq - b.seq || (a.updatedAt || 0) - (b.updatedAt || 0));
+      const bySession = new Map();
+      for (const t of turns) {
+        if (!bySession.has(t.sessionId)) bySession.set(t.sessionId, []);
+        bySession.get(t.sessionId).push(...(Array.isArray(t.messages) ? t.messages : []));
+      }
+      return list.map(session => ({ ...session, messages: bySession.get(session.id) || [] }));
+    },
     async search(query) {
       const q = String(query || "").trim().toLowerCase();
       if (!q) return manager.list();

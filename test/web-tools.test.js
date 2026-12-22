@@ -265,9 +265,10 @@ test("searchPublicWeb queries DuckDuckGo HTML with a clean UA, clamps limit and 
   assert.equal((await searchPublicWeb("q", { fetchImpl: big })).results.length, 5);
   assert.equal((await searchPublicWeb("q", { fetchImpl: big, limit: 50 })).results.length, 8);
 
+  assert.equal(out.source, "duckduckgo");
   // empty results are a normal answer, not an error
   assert.deepEqual(await searchPublicWeb("zzzz", { fetchImpl: async () => html("<html><div class='no-results'>No results.</div></html>") }),
-    { query: "zzzz", results: [] });
+    { query: "zzzz", results: [], source: "duckduckgo" });
   // upstream failures surface as clean Thai errors
   await assert.rejects(searchPublicWeb("q", { fetchImpl: async () => new Response("down", { status: 503 }) }),
     err => err.status === 502 && /บริการค้นหา/.test(err.message));
@@ -280,6 +281,47 @@ test("searchPublicWeb queries DuckDuckGo HTML with a clean UA, clamps limit and 
   await assert.rejects(searchPublicWeb("q", {
     fetchImpl: (u, o) => new Promise((_, reject) => o.signal.addEventListener("abort", () => reject(o.signal.reason))), timeoutMs: 20 }),
   err => err.status === 504);
+});
+
+const WIKI_JSON = JSON.stringify({ query: { search: [
+  { title: "กรุงเทพมหานคร", snippet: 'เมืองหลวง <span class="searchmatch">กรุงเทพ</span> &amp; ปริมณฑล' },
+  { title: "Bangkok Metropolitan Region", snippet: "x" },
+  { title: "", snippet: "ignored" },
+] } });
+
+test("searchPublicWeb falls back to Wikipedia when DuckDuckGo blocks the server (202 challenge, errors) but not on empty results", async () => {
+  const urls = [];
+  const blocked = status => async url => {
+    urls.push(String(url));
+    if (String(url).startsWith("https://html.duckduckgo.com/")) return new Response("<div class='anomaly-modal'>captcha</div>", { status });
+    return new Response(WIKI_JSON, { status: 200, headers: { "content-type": "application/json" } });
+  };
+  for (const status of [202, 503, 200]) {
+    urls.length = 0;
+    const out = await searchPublicWeb("กรุงเทพ", { fetchImpl: blocked(status), limit: 2 });
+    assert.equal(out.source, "wikipedia", "status " + status);
+    assert.deepEqual(out.results, [
+      { title: "กรุงเทพมหานคร – Wikipedia", url: "https://th.wikipedia.org/wiki/" + encodeURIComponent("กรุงเทพมหานคร"), snippet: "เมืองหลวง กรุงเทพ & ปริมณฑล" },
+      { title: "Bangkok Metropolitan Region – Wikipedia", url: "https://th.wikipedia.org/wiki/Bangkok_Metropolitan_Region", snippet: "x" },
+    ]);
+    assert.match(urls[1], /^https:\/\/th\.wikipedia\.org\/w\/api\.php\?.*srlimit=2.*srsearch=/);
+  }
+  // English queries use English Wikipedia only
+  urls.length = 0;
+  await searchPublicWeb("bangkok", { fetchImpl: blocked(202) });
+  assert.ok(urls.every(u => !u.includes("th.wikipedia.org")) && urls.some(u => u.includes("en.wikipedia.org")));
+  // DuckDuckGo answering normally with zero results is NOT replaced by the fallback
+  urls.length = 0;
+  const empty = await searchPublicWeb("zzzz", { fetchImpl: async url => { urls.push(String(url)); return html("<html>No results.</html>"); } });
+  assert.deepEqual(empty, { query: "zzzz", results: [], source: "duckduckgo" });
+  assert.equal(urls.length, 1);
+  // both unavailable: the original, clean Thai error surfaces
+  await assert.rejects(searchPublicWeb("กรุงเทพ", { fetchImpl: async url =>
+    String(url).includes("wikipedia") ? new Response("{}", { status: 500 }) : new Response("x", { status: 202 }) }),
+  err => err.status === 502 && /บริการค้นหา/.test(err.message));
+  await assert.rejects(searchPublicWeb("q", { fetchImpl: async url =>
+    String(url).includes("wikipedia") ? new Response("not json", { status: 200 }) : new Response("x", { status: 503 }) }),
+  err => err.status === 502);
 });
 
 // ---------- tool registration and auto-approval ----------

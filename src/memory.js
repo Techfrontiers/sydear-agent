@@ -191,6 +191,31 @@ export function createMemoryManager(store, { owner }) {
       });
       return { removed };
     },
+    // Rows belonging to one migration attempt (pending or already
+    // finalized), for journal recovery / cancellation.
+    async legacyAttemptRows(attempt) {
+      const rows = await store.list("memories", owner);
+      return rows.filter(m => m.owner === owner &&
+        (m.migrationAttempt === attempt || m.finalizedAttempt === attempt));
+    },
+    // Remove migrated copies of exactly this legacy text (delete /
+    // edit intent superseding a completed migration). Exact-text
+    // match only: user-edited records are never removed.
+    async removeLegacyCopies(text) {
+      const lines = String(text || "").split("\n").map(x => x.trim()).filter(Boolean);
+      let removed = 0;
+      await store.transaction(async tx => {
+        for (const [index, line] of lines.entries()) {
+          const id = legacyMemoryId(owner, line, index);
+          const row = await tx.get("memories", owner, id);
+          if (row && row.text === line && row.source === "legacy-migration") {
+            await tx.delete("memories", owner, id);
+            removed++;
+          }
+        }
+      });
+      return { removed };
+    },
     // Recovery: pending journal rows whose source is gone (crash,
     // then delete in another tab) must not linger or resurrect.
     async discardPendingLegacy() {

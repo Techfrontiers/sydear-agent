@@ -9,7 +9,7 @@ import { createIndexedDBStorage } from "./storage-indexeddb.js";
 import { createSessionManager } from "./sessions.js";
 import { createMemoryManager, memoryCandidate } from "./memory.js";
 import { buildContext, createMemoryReviewState, resolveMemoryApproval } from "./context.js";
-import { migrateLegacyMemory, withLegacyLock } from "./legacy-migration.js";
+import { migrateLegacyMemory, saveLegacyMemory } from "./legacy-migration.js";
 
 const $ = (id) => document.getElementById(id);
 const chatEl = $("chat"), inputEl = $("input"), sendBtn = $("send");
@@ -67,14 +67,14 @@ memoryChannel?.unref?.(); // Node test env: do not hold the event loop open
 const announceMemoryChange = () => memoryChannel?.postMessage({ type: "memory-changed" });
 $("memory").value = localStorage.getItem(memoryKey) || "";
 $("saveMemory").onclick = async () => {
-  // Same cross-tab lock as migration: an edit cannot land midway
-  // through another tab's migration and be deleted with the source.
-  await withLegacyLock(async () => {
-    const memory = $("memory").value.trim();
-    if (memory) localStorage.setItem(memoryKey, memory);
-    else localStorage.removeItem(memoryKey);
-    $("saved").textContent = memory ? "บันทึกแล้ว" : "ล้างแล้ว";
-  });
+  // Same cross-tab lock as migration. intentSource is captured at
+  // click time: an edit/delete queued while another tab migrates
+  // supersedes the migrated copies instead of being lost.
+  const value = $("memory").value;
+  const intentSource = localStorage.getItem(memoryKey) || "";
+  const result = await saveLegacyMemory({
+    memories, storage: localStorage, key: memoryKey, value, intentSource });
+  $("saved").textContent = result.status === "saved" ? "บันทึกแล้ว" : "ล้างแล้ว";
   announceMemoryChange();
   await renderMemoryPreview();
   memoryReview.markReviewed(); // user's own save in this tab
@@ -389,6 +389,7 @@ $("composer").onsubmit = async e => {
     // gateway request; changes during the dialog void the approval
     // and the fresh sent set is confirmed again. Rejecting (or
     // endless churn) sends no request and restores the typed text.
+    const historyBefore = history.length;
     const approval = await resolveMemoryApproval({
       review: memoryReview, query: text,
       build: () => buildContext({
@@ -403,6 +404,38 @@ $("composer").onsubmit = async e => {
         return confirm("ความจำที่จะส่งให้โมเดลยังไม่ได้ตรวจ หรือเปลี่ยนไปจากที่ตรวจไว้ (อาจแก้จากแท็บอื่น)\n" +
           "ความจำที่จะส่งให้โมเดลตอนนี้:\n" + built.previewText + "\nส่งข้อความตามนี้ไหม?");
       },
+      // Invoked synchronously after the final exact-content
+      // revalidation, so the gateway request that leaves carries
+      // exactly the verified memory text.
+      dispatch: built => runTurn({
+        history, system: built.system, text, registry,
+        signal: current.signal,
+        chat: async opts => {
+          bubble = addMessage("assistant", "กำลังคิด…");
+          let answer = "";
+          const result = await streamChat({ ...opts, model, apiKey, onDelta: chunk => {
+            answer += chunk;
+            bubble.textContent = answer;
+            chatEl.scrollTop = chatEl.scrollHeight;
+          } });
+          if (!answer) bubble.remove();
+          if (answer && Number.isFinite(result.usage?.total_tokens)) {
+            const meta = document.createElement("span");
+            meta.className = "meta";
+            meta.textContent = model + " · " + result.usage.total_tokens + " tokens";
+            bubble.append(meta);
+          }
+          return result;
+        },
+        approve: (name, args, descriptor) => {
+          if (descriptor?.kind === "local") return true;
+          if (!descriptor?.endpoint) return false;
+          return confirm("อนุญาตให้ส่งข้อมูลนี้และเรียกเครื่องมือ?\nปลายทาง: " + descriptor.endpoint +
+            "\nเซิร์ฟเวอร์: " + descriptor.serverName + "\nเครื่องมือ: " + name + "\n" + args +
+            "\nผลลัพธ์จะส่งกลับให้โมเดล");
+        },
+        onTool: name => addMessage("assistant", "เรียกเครื่องมือ · " + name),
+      }),
     });
     const built = approval.built;
     renderMemoryIndicator(built);
@@ -413,36 +446,7 @@ $("composer").onsubmit = async e => {
         : "ยังไม่ส่งข้อความ เพราะความจำเปลี่ยนไป ตรวจตัวอย่างความจำแล้วกดส่งอีกครั้ง");
       return;
     }
-    const system = built.system;
-    const historyBefore = history.length;
-    const result = await runTurn({
-      history, system, text, registry, signal: current.signal,
-      chat: async opts => {
-        bubble = addMessage("assistant", "กำลังคิด…");
-        let answer = "";
-        const result = await streamChat({ ...opts, model, apiKey, onDelta: chunk => {
-          answer += chunk;
-          bubble.textContent = answer;
-          chatEl.scrollTop = chatEl.scrollHeight;
-        } });
-        if (!answer) bubble.remove();
-        if (answer && Number.isFinite(result.usage?.total_tokens)) {
-          const meta = document.createElement("span");
-          meta.className = "meta";
-          meta.textContent = model + " · " + result.usage.total_tokens + " tokens";
-          bubble.append(meta);
-        }
-        return result;
-      },
-      approve: (name, args, descriptor) => {
-        if (descriptor?.kind === "local") return true;
-        if (!descriptor?.endpoint) return false;
-        return confirm("อนุญาตให้ส่งข้อมูลนี้และเรียกเครื่องมือ?\nปลายทาง: " + descriptor.endpoint +
-          "\nเซิร์ฟเวอร์: " + descriptor.serverName + "\nเครื่องมือ: " + name + "\n" + args +
-          "\nผลลัพธ์จะส่งกลับให้โมเดล");
-      },
-      onTool: name => addMessage("assistant", "เรียกเครื่องมือ · " + name),
-    });
+    const result = await approval.dispatched;
     void result;
     if (persistOn()) {
       if (!activeSessionId)

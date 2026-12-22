@@ -8,7 +8,7 @@ import { createMemoryStorage } from "./storage.js";
 import { createIndexedDBStorage } from "./storage-indexeddb.js";
 import { createSessionManager } from "./sessions.js";
 import { createMemoryManager, memoryCandidate } from "./memory.js";
-import { buildContext, previewSnapshot, needsMemoryConfirmation } from "./context.js";
+import { buildContext, createMemoryReviewState } from "./context.js";
 import { migrateLegacyMemory, withLegacyLock } from "./legacy-migration.js";
 
 const $ = (id) => document.getElementById(id);
@@ -30,7 +30,10 @@ modelEl.addEventListener("change", () => localStorage.setItem(MODEL_STORAGE, mod
 
 keyEl.value = localStorage.getItem(KEY_STORAGE) || "";
 renderKeyState();
-$("toggleSettings").addEventListener("click", () => $("settings").classList.toggle("open"));
+$("toggleSettings").addEventListener("click", async () => {
+  $("settings").classList.toggle("open");
+  if ($("settings").classList.contains("open")) await inspectMemoryPreview();
+});
 $("saveKey").addEventListener("click", () => {
   const key = keyEl.value.trim();
   if (key) localStorage.setItem(KEY_STORAGE, key);
@@ -73,7 +76,8 @@ $("saveMemory").onclick = async () => {
     $("saved").textContent = memory ? "บันทึกแล้ว" : "ล้างแล้ว";
   });
   announceMemoryChange();
-  renderMemoryPreview();
+  await renderMemoryPreview();
+  memoryReview.markReviewed(); // user's own save in this tab
 };
 $("memory").oninput = () => { $("saved").textContent = ""; };
 
@@ -144,7 +148,7 @@ if (!store.persistent) {
 const sessions = createSessionManager(store, { owner: "web-user", channel: "web" });
 const memories = createMemoryManager(store, { owner: "web-user" });
 let memoriesSeq = 0;
-async function renderMemories() {
+async function renderMemories({ ownAction = false } = {}) {
   const seq = ++memoriesSeq;
   const rows = await memories.list();
   if (seq !== memoriesSeq) return;
@@ -157,26 +161,55 @@ async function renderMemories() {
     label.textContent = memory.text;
     const toggleBox = document.createElement("input");
     toggleBox.type = "checkbox"; toggleBox.checked = memory.enabled;
-    toggleBox.onchange = async () => { await memories.setEnabled(memory.id, toggleBox.checked); announceMemoryChange(); await renderMemoryPreview(); };
+    toggleBox.onchange = async () => { await memories.setEnabled(memory.id, toggleBox.checked); announceMemoryChange(); await renderMemoryPreview(); memoryReview.markReviewed(); };
     const editBtn = document.createElement("button");
     editBtn.type = "button"; editBtn.textContent = "แก้ไข";
     editBtn.onclick = async () => {
       const text = prompt("แก้ไขความจำ", memory.text);
-      if (text) { await memories.update(memory.id, text); announceMemoryChange(); await renderMemories(); }
+      if (text) { await memories.update(memory.id, text); announceMemoryChange(); await renderMemories({ ownAction: true }); }
     };
     const removeBtn = document.createElement("button");
     removeBtn.type = "button"; removeBtn.textContent = "ลบความจำ";
     removeBtn.onclick = async () => {
-      if (!confirm("ลบความจำนี้?")) return;
-      await memories.remove(memory.id); announceMemoryChange(); await renderMemories();
+      if (!confirm("ลบความจำนี้?\nลบเฉพาะความจำระยะยาว ประวัติแชทในห้องสนทนาจะไม่ถูกลบ")) return;
+      await memories.remove(memory.id); announceMemoryChange(); await renderMemories({ ownAction: true });
     };
     row.append(toggleBox, label, editBtn, removeBtn);
     box.append(row);
   }
   await renderMemoryPreview();
+  if (ownAction) memoryReview.markReviewed(); // own UI action in this tab
 }
 let previewSeq = 0;
-let shownPreview = null; // snapshot of exactly what the user last saw
+// P1-07: latest rendered preview != user-reviewed preview. Only
+// explicit inspection (opening the memory section, tapping the
+// composer indicator, own edit while visible, accepting the send
+// confirmation) marks memory reviewed. Cross-tab sync renders into
+// possibly-hidden DOM and never counts as consent.
+const memoryReview = createMemoryReviewState();
+function previewVisible() {
+  const el = $("memoryPreview");
+  return $("settings").classList.contains?.("open") &&
+    $("memoryDetails").open &&
+    document.visibilityState === "visible" &&
+    el.checkVisibility?.() !== false;
+}
+async function inspectMemoryPreview() {
+  await renderMemoryPreview();
+  if (previewVisible()) memoryReview.markReviewed();
+  renderMemoryIndicator();
+}
+function renderMemoryIndicator(built = null) {
+  const el = $("memoryIndicator");
+  if (!el) return;
+  const count = built ? built.memories.length + built.legacyLines.length : 0;
+  const unreviewed = built ? memoryReview.isUnreviewed(built) : false;
+  el.textContent = count
+    ? `ความจำที่จะส่ง ${count} รายการ${unreviewed ? " · ยังไม่ได้ตรวจ" : ""}`
+    : "ความจำ: ไม่มี";
+  el.classList.toggle("unreviewed", unreviewed);
+  el.title = "กดเพื่อตรวจความจำที่จะส่งให้โมเดล";
+}
 async function renderMemoryPreview() {
   const seq = ++previewSeq;
   const query = inputEl.value || "";
@@ -185,7 +218,8 @@ async function renderMemoryPreview() {
   });
   if (seq !== previewSeq) return; // a newer render superseded this one
   $("memoryPreview").textContent = built.previewText;
-  shownPreview = previewSnapshot(built, query);
+  memoryReview.noteLatest(built, query); // DOM update is not consent
+  renderMemoryIndicator(built);
   return built;
 }
 if (memoryChannel) memoryChannel.onmessage = () => renderMemories();
@@ -202,7 +236,7 @@ $("addMemory").onclick = async () => {
     await memories.add(text, { confirmed: true, source: "settings" });
     announceMemoryChange();
     $("newMemory").value = "";
-    await renderMemories();
+    await renderMemories({ ownAction: true });
   } catch (e) { $("saved").textContent = e.message; }
 };
 $("migrateMemory").onclick = async () => {
@@ -227,8 +261,18 @@ $("migrateMemory").onclick = async () => {
     $("saved").textContent = e.message;
   }
   announceMemoryChange();
-  await renderMemories();
+  await renderMemories({ ownAction: true });
 };
+$("memoryIndicator").onclick = async () => {
+  $("settings").classList.add("open");
+  $("memoryDetails").open = true;
+  await inspectMemoryPreview();
+  $("memoryPreview").scrollIntoView({ block: "nearest" });
+};
+$("memoryDetails").addEventListener("toggle", async () => {
+  if ($("memoryDetails").open && $("settings").classList.contains("open"))
+    await inspectMemoryPreview();
+});
 inputEl.addEventListener("input", () => renderMemoryPreview());
 renderMemories();
 let activeSessionId = null;
@@ -263,7 +307,7 @@ async function renderSessions() {
     const remove = document.createElement("button");
     remove.type = "button"; remove.textContent = "ลบห้อง";
     remove.onclick = async () => {
-      if (!confirm("ลบห้องสนทนานี้และประวัติทั้งหมด?")) return;
+      if (!confirm("ลบห้องสนทนานี้และประวัติทั้งหมด?\nลบเฉพาะประวัติแชท ความจำระยะยาวจะไม่ถูกลบ")) return;
       await sessions.remove(session.id);
       if (activeSessionId === session.id) { activeSessionId = null; history.length = 0; chatEl.replaceChildren(); }
       renderSessions();
@@ -328,8 +372,17 @@ $("composer").onsubmit = async e => {
         () => servers.get(server.client.name) === server && server.active);
     }
     const candidate = memoryCandidate(text);
-    if (candidate && confirm("บันทึกความจำนี้ไหม?\n" + candidate))
-      await memories.add(candidate, { confirmed: true, source: "chat" }).then(() => { announceMemoryChange(); return renderMemories(); });
+    if (candidate && confirm("บันทึกความจำนี้ไหม?\n" + candidate)) {
+      const before = await buildContext({
+        memories, query: text, legacyText: localStorage.getItem(memoryKey) || "" });
+      const hadUnseen = memoryReview.needsConfirmation(before, text);
+      await memories.add(candidate, { confirmed: true, source: "chat" });
+      announceMemoryChange();
+      await renderMemories();
+      // The user just confirmed this exact memory; only mark the
+      // whole state reviewed if nothing else was unseen before it.
+      if (!hadUnseen) memoryReview.markReviewed();
+    }
     const built = await buildContext({
       memories, query: text,
       legacyText: localStorage.getItem(memoryKey) || "",
@@ -338,9 +391,9 @@ $("composer").onsubmit = async e => {
     });
     // P2-03: never silently send memory changed in another tab that
     // this tab's preview never showed. Refresh the preview and ask.
-    if (needsMemoryConfirmation(shownPreview, built, text)) {
+    if (memoryReview.needsConfirmation(built, text)) {
       $("memoryPreview").textContent = built.previewText;
-      shownPreview = previewSnapshot(built, text);
+      memoryReview.noteLatest(built, text);
       const ok = confirm("ความจำเปลี่ยนไปจากที่เห็นในตัวอย่าง (อาจแก้จากแท็บอื่น)\n" +
         "ความจำที่จะส่งให้โมเดลตอนนี้:\n" + built.previewText + "\nส่งข้อความตามนี้ไหม?");
       if (!ok) {
@@ -348,6 +401,7 @@ $("composer").onsubmit = async e => {
         addMessage("error", "ยังไม่ส่งข้อความ เพราะความจำเปลี่ยนไป ตรวจตัวอย่างความจำแล้วกดส่งอีกครั้ง");
         return;
       }
+      memoryReview.markReviewed(built, text);
     }
     const system = built.system;
     const historyBefore = history.length;

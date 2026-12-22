@@ -71,3 +71,37 @@ export function needsMemoryConfirmation(snapshot, built, query) {
   if (snapshot.stateRevision === built.stateRevision) return false;
   return snapshot.sentRevision !== built.sentRevision;
 }
+
+// P1-07: latest memory state is NOT user-reviewed state. Rendering a
+// preview into hidden DOM (settings closed, section collapsed,
+// background tab, BroadcastChannel/storage sync) only calls
+// noteLatest(). markReviewed() is reserved for explicit inspection:
+// opening the memory section, tapping the composer indicator, the
+// user's own edit in this tab, or accepting the send confirmation.
+export function createMemoryReviewState() {
+  let reviewed = null;
+  let latest = null;
+  let latestBuilt = null;
+  return {
+    get reviewed() { return reviewed; },
+    get latest() { return latest; },
+    noteLatest(built, query = "") {
+      latestBuilt = built;
+      latest = previewSnapshot(built, query);
+      return latest;
+    },
+    markReviewed(built = latestBuilt, query = "") {
+      if (!built) return null;
+      reviewed = previewSnapshot(built, query);
+      latestBuilt = built;
+      latest = reviewed;
+      return reviewed;
+    },
+    needsConfirmation(built, query = "") {
+      return needsMemoryConfirmation(reviewed, built, query);
+    },
+    isUnreviewed(built, query = "") {
+      return Boolean(built?.memoryText) && this.needsConfirmation(built, query);
+    },
+  };
+}

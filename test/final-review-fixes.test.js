@@ -148,3 +148,65 @@ test("P1-06 user-edited migrated record is never overwritten or deleted", async 
   assert.equal((await memories.list())[0].text, "ชื่อที่ผู้ใช้แก้แล้ว");
   assert.equal(storage.getItem(LEGACY_KEY), "ชื่อเดิม", "source kept on conflict");
 });
+
+// P1-07: hidden preview is not consent. Background DOM updates
+// (BroadcastChannel / storage event while settings are closed, the
+// memory section is collapsed, or the tab is in the background) must
+// not mark memory as user-reviewed.
+import { createMemoryReviewState } from "../src/context.js";
+
+test("P1-07 background preview update does not count as reviewed", async () => {
+  const store = await createMemoryStorage().init();
+  const mm = createMemoryManager(store, { owner: "alice" });
+  const query = "ฉันชื่ออะไร เวลาไทย";
+  const review = createMemoryReviewState();
+
+  const empty = await buildContext({ memories: mm, query });
+  review.noteLatest(empty); // rendered into hidden DOM
+  review.markReviewed(empty); // user explicitly inspected empty state
+  assert.equal(review.needsConfirmation(empty), false);
+
+  // Tab B adds memory; tab A preview DOM syncs in the background.
+  await mm.add("ฉันชื่อไซเดียร์ ใช้เวลาไทย", { confirmed: true });
+  const synced = await buildContext({ memories: mm, query });
+  review.noteLatest(synced); // BroadcastChannel/storage render only
+  assert.equal(review.needsConfirmation(synced), true,
+    "hidden synced preview is not user consent");
+  assert.equal(review.isUnreviewed(synced), true);
+
+  // Explicit inspection (opening the memory section / indicator)
+  // is what marks the latest state reviewed.
+  review.markReviewed();
+  assert.equal(review.needsConfirmation(synced), false,
+    "explicitly inspected state needs no redundant confirmation");
+
+  // A further cross-tab edit is unreviewed again.
+  const [row] = await mm.list();
+  await mm.update(row.id, "ฉันชื่อไซเดียร์ ใช้เวลาไทยเสมอ");
+  const edited = await buildContext({ memories: mm, query });
+  review.noteLatest(edited);
+  assert.equal(review.needsConfirmation(edited), true);
+
+  // Deleting reviewed memory also requires confirmation before the
+  // changed sent set goes out, and the deleted text is absent.
+  review.markReviewed(edited);
+  await mm.remove(row.id);
+  const deleted = await buildContext({ memories: mm, query });
+  review.noteLatest(deleted);
+  assert.equal(review.needsConfirmation(deleted), true);
+  assert.doesNotMatch(gatewayBody(deleted), /ไซเดียร์/);
+});
+
+test("P1-07 never-reviewed memory requires confirmation; empty does not", async () => {
+  const store = await createMemoryStorage().init();
+  const mm = createMemoryManager(store, { owner: "alice" });
+  const review = createMemoryReviewState();
+  const empty = await buildContext({ memories: mm, query: "สวัสดี" });
+  review.noteLatest(empty);
+  assert.equal(review.needsConfirmation(empty), false, "no memory, no prompt");
+  await mm.add("เวลาไทย", { confirmed: true });
+  const built = await buildContext({ memories: mm, query: "เวลาไทย" });
+  review.noteLatest(built);
+  assert.equal(review.needsConfirmation(built), true,
+    "memory the user never inspected must be confirmed");
+});

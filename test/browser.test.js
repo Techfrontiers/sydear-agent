@@ -231,7 +231,10 @@ test("stage 2.4 browser: multi-tab IndexedDB appends + preview equals request",
   await waitFor(`document.getElementById('memoryPreview').textContent.includes('ใช้เวลาไทย')`,
     "preview shows legacy");
   const preview = await evaluate("document.getElementById('memoryPreview').textContent");
-  await evaluate(`document.getElementById('composer').requestSubmit()`);
+  // P1-07: preview rendered while settings are closed is hidden, so
+  // it is not consent; the send must ask first.
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('composer').requestSubmit();`);
   await waitFor(`window.__gatewayBodies.length >= 1`, "gateway called");
   const system = await evaluate("window.__gatewayBodies.at(-1).messages[0].content");
   assert.ok(system.includes("ใช้เวลาไทยในการทำรายงาน"), "legacy in request body");
@@ -359,13 +362,28 @@ test("stage 2.4 review: cross-tab memory sync, unseen-memory confirm, migration"
   })()`);
   await waitFor(`document.getElementById('memoryPreview').textContent.includes('ไซเดียร์')`,
     "A preview synced from B");
-  await evaluate(`document.getElementById('composer').requestSubmit()`);
-  await waitFor(`window.__gatewayBodies.length >= 1`, "A sent after sync");
+  // P1-07: assertion changed with the requirement — BroadcastChannel
+  // updating hidden DOM no longer counts as the user seeing it.
+  // Indicator must flag unreviewed, declining sends nothing and
+  // restores the typed text, accepting sends exactly that memory.
+  await waitFor(`document.getElementById('memoryIndicator').textContent.includes('ยังไม่ได้ตรวจ')`,
+    "indicator flags unreviewed cross-tab memory");
+  await evaluate(`window.__confirmResult = false;
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`document.body.innerText.includes('ยังไม่ส่งข้อความ')`,
+    "declined hidden-preview memory");
+  assert.equal(await evaluate("window.__gatewayBodies.length"), 0,
+    "no request sent on hidden-preview consent");
+  assert.equal(await evaluate("document.getElementById('input').value"),
+    "ฉันชื่ออะไร และใช้เวลาโซนไหน", "typed text restored after decline");
+  await evaluate(`window.__confirmResult = true;
+    document.getElementById('composer').requestSubmit();`);
+  await waitFor(`window.__gatewayBodies.length >= 1`, "A sent after explicit confirm");
   assert.ok((await evaluate("window.__gatewayBodies.at(-1).messages[0].content"))
-    .includes("ไซเดียร์"), "synced memory in request body");
+    .includes("ไซเดียร์"), "confirmed memory in request body");
   assert.equal(await evaluate(
-    "window.__confirmTexts.some(t => t.includes('ความจำเปลี่ยนไป'))"), false,
-    "no confirmation needed for memory already shown");
+    "window.__confirmTexts.some(t => t.includes('ความจำเปลี่ยนไป'))"), true,
+    "confirmation was required for cross-tab memory");
 
   // Unseen change: B writes IndexedDB directly, bypassing the sync
   // channel. A must ask before sending it; declining sends nothing.

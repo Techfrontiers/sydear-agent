@@ -297,6 +297,25 @@
   #stop svg{width:12px;height:12px}
   body:not(.core-mode) .core-only{display:none !important}
   .sync-note{font-size:12.5px;color:#0F766E;background:#F0FDFA;border:1px solid #CCFBF1;border-radius:10px;padding:7px 10px;margin:4px 0}
+  .routine-form{display:grid;gap:8px}
+  .routine-list{display:grid;gap:10px;margin-top:6px}
+  .routine-item{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:#fff;display:grid;gap:6px}
+  .routine-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .routine-name{font-weight:600;font-size:14px;color:var(--text)}
+  .routine-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .routine-badge{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2, #f8fafc);color:var(--muted)}
+  .routine-badge.on{background:#ECFDF5;color:#047857;border-color:#A7F3D0}
+  .routine-badge.paused{background:#F3F4F6;color:#6B7280;border-color:#E5E7EB}
+  .routine-badge.err{background:#FEF2F2;color:#B91C1C;border-color:#FECACA}
+  .routine-meta{font-size:12px;color:var(--muted);display:grid;gap:2px}
+  .routine-prompt-preview{font-size:12.5px;color:var(--text);background:var(--surface-2, #f8fafc);border-radius:8px;padding:6px 8px;white-space:pre-wrap;word-break:break-word;max-height:72px;overflow:hidden}
+  .routine-actions{display:flex;gap:6px;flex-wrap:wrap}
+  .routine-actions button{font-size:12px;padding:5px 10px}
+  .routine-hint{font-size:12px;color:var(--muted);margin:0}
+  .routine-runs-wrap{text-align:left;display:grid;gap:8px;max-height:55vh;overflow-y:auto;padding-right:2px}
+  .routine-run-card{border:1px solid #E5E7EB;border-radius:10px;padding:8px 10px;background:#F9FAFB;font-size:12.5px;display:grid;gap:4px}
+  .routine-run-head{display:flex;justify-content:space-between;gap:8px;font-weight:600;font-size:12px}
+  .routine-run-output{white-space:pre-wrap;word-break:break-word;max-height:140px;overflow-y:auto;background:#fff;border:1px solid #E5E7EB;border-radius:6px;padding:6px 8px;font-size:12px}
   body.core-mode .static-only{display:none}
   body.core-unauth #composer, body.core-unauth #settings{opacity:.55;pointer-events:none}
 
@@ -557,6 +576,37 @@
       <span class="pill" id="toolPermissionState" role="status">ยังไม่มีสิทธิ์ที่อนุญาตไว้ตลอดไป</span>
     </div>
     <div><span class="pill" id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ไม่มีค่าใช้จ่ายด้านเครื่อง</span></div>
+  </div></details>
+
+  <details class="card" id="routinesPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="ttl">งานตั้งเวลา (Routines)<small>ให้ผู้ช่วย AI ทำงานอัตโนมัติตามตารางเวลา</small></span></summary>
+  <div class="card-body">
+    <p id="routinesOfflineNote" class="static-only">งานตั้งเวลาอัตโนมัติจำเป็นต้องเข้าสู่ระบบผ่านเซิร์ฟเวอร์ เพื่อให้งานสามารถทำงานต่อเนื่องได้แม้ปิดหน้าเว็บ</p>
+    <div class="core-only routine-form" id="routineForm">
+      <p class="sync-note" role="status">งานตั้งเวลาจะทำงานบนเซิร์ฟเวอร์โดยอัตโนมัติตามเวลาประเทศไทย (Asia/Bangkok) แม้ท่านไม่ได้เปิดหน้าเว็บไว้</p>
+      <input id="routineName" type="text" maxlength="120" aria-label="ชื่องานตั้งเวลา" placeholder="ชื่องาน เช่น สรุปข่าวประจำเช้า">
+      <textarea id="routinePrompt" maxlength="4000" rows="3" aria-label="คำสั่งที่ให้ทำ" placeholder="ระบุคำสั่งที่ต้องการให้ผู้ช่วย AI ดำเนินการตามเวลาที่กำหนด"></textarea>
+      <div class="row">
+        <select id="routineScheduleType" aria-label="รูปแบบเวลา">
+          <option value="interval">ทุกช่วงเวลา (นาที/ชั่วโมง)</option>
+          <option value="daily">รายวัน (เวลา HH:MM)</option>
+          <option value="weekly">รายสัปดาห์ (วัน@HH:MM)</option>
+          <option value="cron">กำหนดเอง (Cron 5 ช่อง)</option>
+        </select>
+        <input id="routineScheduleValue" type="text" maxlength="120" aria-label="ค่าเวลา" placeholder="เช่น 15m, 1h, 6h">
+      </div>
+      <p class="routine-hint" id="routineScheduleHint">ตัวอย่าง: 15m (ทุก 15 นาที), 1h (ทุก 1 ชั่วโมง), 6h (ทุก 6 ชั่วโมง) — ขั้นต่ำ 5 นาที</p>
+      <div class="row">
+        <select id="routineDeliverTo" aria-label="ช่องทางส่งผลลัพธ์">
+          <option value="chat">ส่งผลลัพธ์เข้าหน้าแชท</option>
+          <option value="telegram">ส่งผลลัพธ์ผ่าน Telegram</option>
+          <option value="both">ส่งทั้งหน้าแชท และ Telegram</option>
+        </select>
+        <button id="saveRoutineBtn" type="button">เพิ่มงานตั้งเวลา</button>
+        <button id="cancelRoutineEditBtn" class="ghost" type="button" hidden>ยกเลิกการแก้ไข</button>
+      </div>
+      <div><span class="pill" id="routineStatus" role="status">พร้อมตั้งค่างานอัตโนมัติ</span></div>
+      <div id="routineList" class="routine-list"></div>
+    </div>
   </div></details>
 
   <details class="card core-only" id="telegramPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 3-10 18-3-8-8-3z"/><path d="M22 3 9 13"/></svg></span><span class="ttl">Telegram Bot<small>สนทนากับผู้ช่วย AI ผ่านบอทส่วนตัว</small></span></summary>

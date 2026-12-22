@@ -128,6 +128,47 @@ export function createCoreClient({ fetchImpl = globalThis.fetch } = {}) {
       if (!res.ok) throw new Error(data.error || "ล้างความจำไม่สำเร็จ");
       return data;
     },
+    async listRoutines() {
+      const { res, data } = await request("/api/routines");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการงานตั้งเวลาไม่สำเร็จ");
+      return data;
+    },
+    async createRoutine(payload) {
+      const { res, data } = await request("/api/routines", {
+        method: "POST",
+        body: payload,
+      });
+      if (!res.ok) throw new Error(data.error || "สร้างงานตั้งเวลาไม่สำเร็จ");
+      return data;
+    },
+    async updateRoutine(id, payload) {
+      const { res, data } = await request("/api/routines/" + encodeURIComponent(id), {
+        method: "PUT",
+        body: payload,
+      });
+      if (!res.ok) throw new Error(data.error || "แก้ไขงานตั้งเวลาไม่สำเร็จ");
+      return data;
+    },
+    async deleteRoutine(id) {
+      const { res, data } = await request("/api/routines/" + encodeURIComponent(id), {
+        method: "DELETE",
+      });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบงานตั้งเวลาไม่สำเร็จ");
+      return data;
+    },
+    async runRoutine(id) {
+      const { res, data } = await request("/api/routines/" + encodeURIComponent(id) + "/run", {
+        method: "POST",
+        body: {},
+      });
+      if (!res.ok) throw new Error(data.error || "สั่งรันงานตั้งเวลาไม่สำเร็จ");
+      return data;
+    },
+    async listRoutineRuns(id) {
+      const { res, data } = await request("/api/routines/" + encodeURIComponent(id) + "/runs");
+      if (!res.ok) throw new Error(data.error || "โหลดประวัติการทำงานไม่สำเร็จ");
+      return data;
+    },
   };
 }
 

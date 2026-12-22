@@ -13,6 +13,7 @@ import { boundTimeout } from "./timeouts.js";
 import { createCoreStore, loadMasterKey } from "./core-store.js";
 import { extractIssuedKey, gatewayEndpoint, streamInternalChat } from "./core-chat.js";
 import { createTelegramManager } from "./telegram-manager.js";
+import { createRoutineScheduler } from "./routines.js";
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -134,6 +135,11 @@ export async function createCoreRuntime({
   log = console,
   dbPath,
   keyPath,
+  routineRunPrompt,
+  routineDeliverTelegram,
+  routineNow = () => Date.now(),
+  routineIntervalMs = 30_000,
+  startRoutines = true,
 } = {}) {
   const authMode = env.SYDEAR_CORE_AUTH_MODE === "gateway" ? "gateway" : "local";
   const loginUrl = env.SYDEAR_LOGIN_URL || "https://portal.sydear.space";
@@ -153,6 +159,82 @@ export async function createCoreRuntime({
     createChat: ({ apiKey, model, timeoutMs, ...opts }) => streamInternalChat({
       ...opts, apiKey, model, timeoutMs, baseUrl: gatewayBase, fetchImpl,
     }),
+  });
+
+  async function defaultRoutineRunPrompt({ routine, settings, memories }) {
+    const apiKey = String(settings.sydearApiKey || env.SYDEAR_ROUTINE_GATEWAY_KEY || "").trim();
+    if (!apiKey) {
+      throw new Error("ยังไม่ได้ตั้งค่าคีย์ SYDEAR Gateway กรุณาตั้งค่าคีย์ก่อนใช้งานงานตั้งเวลา");
+    }
+    const tz = routine.timezone || "Asia/Bangkok";
+    let nowLabel = "";
+    try {
+      nowLabel = new Intl.DateTimeFormat("th-TH", {
+        timeZone: tz, dateStyle: "medium", timeStyle: "short",
+      }).format(new Date(routineNow()));
+    } catch {
+      nowLabel = new Date(routineNow()).toISOString();
+    }
+    let sys = `คุณคือผู้ช่วย AI ของ SYDEAR Agent ที่กำลังดำเนินงานตั้งเวลาอัตโนมัติ\nชื่องาน: ${routine.name}\nเวลาปัจจุบัน (${tz}): ${nowLabel}\nกรุณาตอบอย่างกระชับ ชัดเจน และตรงตามคำสั่งของผู้ใช้`;
+    if (Array.isArray(memories) && memories.length) {
+      const lines = memories.slice(0, 30).map(m => "- " + m.text).join("\n");
+      sys += `\n\nความจำส่วนตัวของผู้ใช้:\n${lines}`;
+    }
+    const result = await streamInternalChat({
+      baseUrl: gatewayBase,
+      apiKey,
+      model: settings.model || MODELS[0],
+      messages: [
+        { role: "system", content: sys },
+        { role: "user", content: routine.prompt },
+      ],
+      timeoutMs: settings.llmTimeoutMs,
+      fetchImpl,
+    });
+    return { text: result.content || "" };
+  }
+
+  async function defaultRoutineDeliverTelegram({ userId, settings, text }) {
+    const status = telegram.getUserBotStatus(userId);
+    const token = String(settings.telegramBotToken || "").trim();
+    const ownerId = String(settings.telegramOwnerId || "").trim();
+    if (status.state !== "running" || !token || !ownerId) {
+      return { delivered: false, reason: "บอท Telegram ยังไม่ได้เชื่อมต่อหรือหยุดทำงานอยู่" };
+    }
+    const extras = [token, settings.sydearApiKey].filter(Boolean);
+    const bodyText = String(text || "");
+    const chunks = [];
+    for (let i = 0; i < bodyText.length; i += 4000) {
+      chunks.push(bodyText.slice(i, i + 4000));
+    }
+    if (!chunks.length) chunks.push("(ไม่มีข้อความ)");
+    for (const chunk of chunks) {
+      try {
+        const res = await telegramRequest(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: ownerId, text: chunk }),
+        });
+        if (!res || !res.ok) {
+          return { delivered: false, reason: `ส่งข้อความ Telegram ไม่สำเร็จ (${res?.status || "error"})` };
+        }
+      } catch (err) {
+        return {
+          delivered: false,
+          reason: redactSecrets(err?.message || "ส่งข้อความ Telegram ไม่สำเร็จ", extras),
+        };
+      }
+    }
+    return { delivered: true };
+  }
+
+  const routines = createRoutineScheduler({
+    store,
+    runPrompt: routineRunPrompt || defaultRoutineRunPrompt,
+    deliverTelegram: routineDeliverTelegram || defaultRoutineDeliverTelegram,
+    now: routineNow,
+    intervalMs: routineIntervalMs,
+    log,
   });
 
   function extrasFor(priv) {
@@ -496,6 +578,55 @@ export async function createCoreRuntime({
         return sendJson(res, 405, { error: "method_not_allowed" });
       }
 
+      // ---------- Scheduled Routines ----------
+      if (path === "/api/routines" && method === "GET") {
+        return sendJson(res, 200, { routines: store.listRoutines(userId) });
+      }
+      if (path === "/api/routines" && method === "POST") {
+        const body = await readJson(req);
+        const result = store.createRoutine(userId, body, { now: routineNow() });
+        return sendJson(res, 201, result);
+      }
+      const routineRunMatch = path.match(/^\/api\/routines\/([^/]+)\/(run|runs)$/);
+      if (routineRunMatch) {
+        let routineId;
+        try { routineId = decodeURIComponent(routineRunMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสงานตั้งเวลาไม่ถูกต้อง" }); }
+        const sub = routineRunMatch[2];
+        if (sub === "run") {
+          if (method !== "POST") return sendJson(res, 405, { error: "method_not_allowed" });
+          const result = await routines.executeRoutine(userId, routineId, { manual: true });
+          return sendJson(res, 200, result);
+        }
+        if (sub === "runs") {
+          if (method !== "GET") return sendJson(res, 405, { error: "method_not_allowed" });
+          const runs = store.listRoutineRuns(userId, routineId);
+          return sendJson(res, 200, { runs });
+        }
+      }
+      const routineMatch = path.match(/^\/api\/routines\/([^/]+)$/);
+      if (routineMatch) {
+        let routineId;
+        try { routineId = decodeURIComponent(routineMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสงานตั้งเวลาไม่ถูกต้อง" }); }
+        if (method === "GET") {
+          const routine = store.getRoutine(userId, routineId);
+          if (!routine) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { routine });
+        }
+        if (method === "PUT") {
+          const body = await readJson(req);
+          const result = store.updateRoutine(userId, routineId, body, { now: routineNow() });
+          return sendJson(res, 200, result);
+        }
+        if (method === "DELETE") {
+          const result = store.deleteRoutine(userId, routineId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
       return sendJson(res, 404, { error: "not_found" });
     } catch (err) {
       const status = err.status || 500;
@@ -516,17 +647,22 @@ export async function createCoreRuntime({
   });
 
   await restoreTelegramBots();
+  if (startRoutines) routines.start();
 
   async function close() {
+    routines.stop();
     await telegram.stopAll();
     store.close();
-    await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    if (server.listening) {
+      await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+    }
   }
 
   return {
     server,
     store,
     telegram,
+    routines,
     authMode,
     loginUrl,
     close,

@@ -76,7 +76,7 @@ $("saveKey").addEventListener("click", async () => {
       coreSettings = await coreClient.saveSettings(key ? { sydearApiKey: key } : {});
       keyEl.value = "";
       renderCoreSettings();
-      showToast(key ? "บันทึกคีย์แล้ว" : "คงคีย์เดิมไว้");
+      showToast(key ? "บันทึกคีย์แล้ว" : "ใช้คีย์ที่บันทึกไว้ต่อไป");
     } catch (err) { keyStateEl.textContent = err.message; }
     return;
   }
@@ -89,12 +89,12 @@ function renderKeyState() {
   if (coreMode) {
     keyStateEl.textContent = coreSettings?.hasSydearKey
       ? "บันทึกคีย์บนเซิร์ฟเวอร์แล้ว · " + (coreSettings.sydearKeyMask || "")
-      : "ยังไม่มีคีย์ วางคีย์หรือกดออกคีย์อัตโนมัติ";
+      : "ยังไม่มีคีย์ กรุณากรอกคีย์หรือกดออกคีย์อัตโนมัติ";
     return;
   }
   keyStateEl.textContent = localStorage.getItem(KEY_STORAGE)
     ? "บันทึกคีย์แล้ว (เก็บในเบราว์เซอร์นี้เท่านั้น)"
-    : "ยังไม่มีคีย์ ใส่คีย์ก่อนเริ่มคุย";
+    : "ยังไม่มีคีย์ กรุณากรอกคีย์ก่อนเริ่มสนทนา";
 }
 
 function currentProviderSettings() {
@@ -138,8 +138,8 @@ if ($("customProvider")) $("customProvider").checked = Boolean(localStorage.getI
 if ($("computeProvider")) $("computeProvider").value = localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none";
 if ($("instaboxMachine")) $("instaboxMachine").value = localStorage.getItem(INSTABOX_MACHINE_STORAGE) || "";
 renderComputeState((localStorage.getItem(COMPUTE_PROVIDER_STORAGE) || "none") === "none"
-  ? "ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0"
-  : "เลือก InstaBox แล้ว ใส่คีย์ของบัญชีคุณเอง");
+  ? "ยังไม่ได้เชื่อมต่อเครื่อง · ไม่มีค่าใช้จ่ายด้านเครื่อง"
+  : "เลือก InstaBox แล้ว กรุณากรอกคีย์ InstaBox ของท่าน");
 
 // Header user chip: small avatar initial + ellipsized name/credits.
 function renderMemberBadge(text, who) {
@@ -202,12 +202,12 @@ function renderCoreSettings() {
   renderComputeState(coreSettings.computeProvider === "instabox"
     ? (coreSettings.hasInstaboxKey
       ? "บันทึกคีย์เครื่องแล้ว · " + (coreSettings.instaboxKeyMask || "")
-      : "เลือก InstaBox แล้ว ใส่คีย์ของบัญชีคุณเอง")
-    : "ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0");
+      : "เลือก InstaBox แล้ว กรุณากรอกคีย์ InstaBox ของท่าน")
+    : "ยังไม่ได้เชื่อมต่อเครื่อง · ไม่มีค่าใช้จ่ายด้านเครื่อง");
   if ($("telegramState")) $("telegramState").textContent = telegramLabel(coreSettings.telegram);
-  if ($("apiKey")) $("apiKey").placeholder = "วางคีย์ใหม่ หรือเว้นว่างเพื่อคงคีย์เดิม";
+  if ($("apiKey")) $("apiKey").placeholder = "กรอกคีย์ใหม่ หรือเว้นว่างไว้เพื่อใช้คีย์ที่บันทึกไว้";
   if ($("instaboxKey")) $("instaboxKey").placeholder = coreSettings.hasInstaboxKey
-    ? "คีย์เดิม " + coreSettings.instaboxKeyMask + " · วางใหม่เพื่อเปลี่ยน"
+    ? "คีย์ที่บันทึกไว้ " + coreSettings.instaboxKeyMask + " (วางคีย์ใหม่เพื่อเปลี่ยน)"
     : "ibk_... เก็บเข้ารหัสบนเซิร์ฟเวอร์";
 }
 
@@ -234,8 +234,8 @@ $("saveAdvanced")?.addEventListener("click", () => {
   }
   try {
     const origin = originOf(url);
-    if (!confirm("ยืนยันปลายทางนี้ก่อนใช้ครั้งแรก?\n" + origin +
-      "\nคีย์จะถูกส่งไปเฉพาะ origin นี้ และจะไม่ตาม redirect ข้ามโดเมน")) return;
+    if (!confirm("ยืนยันการใช้ปลายทางนี้ก่อนใช้งานครั้งแรก?\n" + origin +
+      "\nคีย์จะถูกส่งไปยังโดเมนนี้เท่านั้น และจะไม่ถูกส่งตามการเปลี่ยนเส้นทางไปยังโดเมนอื่น")) return;
     localStorage.setItem(CUSTOM_URL_STORAGE, url);
     if (key) localStorage.setItem(CUSTOM_KEY_STORAGE, key);
     localStorage.setItem(CUSTOM_ORIGIN_STORAGE, origin);
@@ -271,14 +271,14 @@ $("saveCompute")?.addEventListener("click", async () => {
   if (machine) localStorage.setItem(INSTABOX_MACHINE_STORAGE, machine);
   else localStorage.removeItem(INSTABOX_MACHINE_STORAGE);
   if (provider === "none") {
-    renderComputeState("ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0");
+    renderComputeState("ยังไม่ได้เชื่อมต่อเครื่อง · ไม่มีค่าใช้จ่ายด้านเครื่อง");
     return;
   }
   try {
     const status = await currentCompute().status();
     renderComputeState(status.detail || status.state);
   } catch (err) {
-    renderComputeState(err.message + " · ถ้าเบราว์เซอร์เรียก InstaBox ไม่ได้เพราะ CORS ให้ใช้ Telegram/self-host");
+    renderComputeState(err.message + " · หากเบราว์เซอร์ไม่สามารถเชื่อมต่อ InstaBox ได้โดยตรง กรุณาใช้งานผ่านระบบเซิร์ฟเวอร์");
   }
 });
 $("checkCompute")?.addEventListener("click", async () => {
@@ -296,7 +296,7 @@ $("pauseCompute")?.addEventListener("click", async () => {
     renderComputeState("ยังไม่ได้เชื่อมต่อเครื่อง");
     return;
   }
-  if (!confirm("พักเครื่อง InstaBox ตอนนี้?")) return;
+  if (!confirm("ยืนยันการพักการทำงานเครื่อง InstaBox?")) return;
   try { renderComputeState((await currentCompute().pause()).detail || "พักแล้ว"); }
   catch (err) { renderComputeState(err.message); }
 });
@@ -496,7 +496,7 @@ const ready = loadBundledSkills().then(skills => {
     toggle($("skills"), skill.title + " · " + skill.description, enabled(skill),
       on => localStorage.setItem(skillKey(skill), on ? "on" : "off"));
   }
-  if (!skills.length) $("skills").textContent = "โหลดสกิลไม่ได้ ลองเปิดเว็บผ่าน HTTP";
+  if (!skills.length) $("skills").textContent = "ไม่สามารถโหลดสกิลได้ กรุณาเปิดเว็บไซต์ผ่านการเชื่อมต่อ HTTP/HTTPS";
   return skills;
 });
 
@@ -527,7 +527,7 @@ $("connect").onclick = async () => {
     $("serverName").value = $("serverUrl").value = "";
     $("status").textContent = "พบ " + tools.length + " เครื่องมือ";
   } catch (e) {
-    $("status").textContent = e.message + " · ตรวจสอบ URL, CORS และสิทธิ์";
+    $("status").textContent = e.message + " · กรุณาตรวจสอบ URL การอนุญาตการเชื่อมต่อ และสิทธิ์การเข้าถึง";
   } finally { $("connect").disabled = false; }
 };
 
@@ -762,7 +762,7 @@ $("composer").onsubmit = async e => {
     try { origin = originOf(providerSettings.baseUrl); }
     catch (err) { addMessage("error", err.message); return; }
     if (providerSettings.confirmedOrigin !== origin) {
-      if (!confirm("ยืนยันปลายทางนี้ก่อนส่ง?\n" + origin)) return;
+      if (!confirm("ยืนยันการส่งข้อมูลไปยังปลายทางนี้?\n" + origin)) return;
       localStorage.setItem(CUSTOM_ORIGIN_STORAGE, origin);
     }
   }

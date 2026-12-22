@@ -38,8 +38,8 @@ const OUTPUT_CAP = 16_000;
 const PAUSE_WAIT_MS = 5_000;
 const WAKE_PENDING_MESSAGE = "เครื่องกำลังปลุกอยู่ในคิวของ InstaBox (ยังไม่พร้อมใช้งาน) ลองสั่งใหม่ในอีกสักครู่";
 const PAUSE_PENDING_MESSAGE = "ส่งคำขอพักเครื่องแล้ว งานพักอยู่ในคิวของ InstaBox";
-const MISSING_MACHINE_ID_MESSAGE = "ไม่พบเครื่อง InstaBox ตาม INSTABOX_MACHINE_ID ที่ตั้งไว้ ตรวจรหัส m_... ในแดชบอร์ด ระบบจะไม่สร้างเครื่องใหม่ให้อัตโนมัติ";
-const MULTIPLE_MACHINES_MESSAGE = "พบบัญชี InstaBox มีหลายเครื่องและไม่พบเครื่องที่ตรงกับชื่อที่ตั้งไว้ ตั้ง INSTABOX_MACHINE_ID เป็นรหัส m_... ของเครื่องที่ต้องการใช้";
+const MISSING_MACHINE_ID_MESSAGE = "ไม่พบเครื่อง InstaBox ตามรหัสเครื่อง (INSTABOX_MACHINE_ID) ที่ตั้งไว้ กรุณาตรวจสอบรหัส m_... ในแดชบอร์ด InstaBox ระบบจะไม่สร้างเครื่องใหม่ให้อัตโนมัติ";
+const MULTIPLE_MACHINES_MESSAGE = "พบบัญชี InstaBox มีหลายเครื่องและไม่พบเครื่องที่ตรงกับชื่อที่ตั้งไว้ กรุณาระบุรหัสเครื่อง m_... ของเครื่องที่ต้องการใช้งานในช่องรหัสเครื่อง (INSTABOX_MACHINE_ID)";
 
 function mapState(state) {
   if (state === "running") return "running";
@@ -52,7 +52,7 @@ function mapState(state) {
 function classifyInstabox(status, body, extras) {
   const code = body?.error?.code || "";
   if (status === 401 || /key|unauthenticated/.test(code))
-    return computeError("auth", "คีย์ InstaBox ไม่ถูกต้องหรือหมดอายุ ตรวจ INSTABOX_API_KEY อีกครั้ง", extras);
+    return computeError("auth", "คีย์ InstaBox ไม่ถูกต้องหรือหมดอายุ กรุณาตรวจสอบคีย์ InstaBox อีกครั้ง", extras);
   if (status === 402 || status === 429 || /quota|credit|spend/.test(code))
     return computeError("quota", "โควตาหรือเครดิต InstaBox ไม่พอ ตรวจแพ็กเกจแล้วลองใหม่", extras);
   if (status === 404) return computeError("unavailable", "ไม่พบเครื่อง InstaBox ที่ระบุ", extras);
@@ -107,7 +107,7 @@ export function createInstaboxProvider({
   let lastOperationId = "";
 
   function requireKey() {
-    if (!apiKey) throw computeError("not_configured", "ยังไม่ได้ใส่ INSTABOX_API_KEY");
+    if (!apiKey) throw computeError("not_configured", "ยังไม่ได้กรอกคีย์ InstaBox");
   }
 
   function touch() {
@@ -302,7 +302,7 @@ export function createInstaboxProvider({
   async function status(signal) {
     if (!apiKey) {
       return { provider: "instabox", state: "unavailable", hasDesktop: false,
-        detail: "ยังไม่ได้ใส่ INSTABOX_API_KEY" };
+        detail: "ยังไม่ได้กรอกคีย์ InstaBox" };
     }
     try {
       const machine = await findOrRemember(signal);

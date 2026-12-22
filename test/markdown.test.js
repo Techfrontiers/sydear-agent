@@ -37,6 +37,6 @@ test("web shell ships the polished mobile layout", () => {
     "send", "stop", "memoryIndicator", "settings", "loginLink", "starters", "closeSettings"])
     assert.match(html, new RegExp('id="' + id + '"'), id);
   assert.match(html, /safe-area-inset-bottom/);
-  assert.match(html, /placeholder="พิมพ์ข้อความสั่งงาน\.\.\."/);
+  assert.match(html, /placeholder="พิมพ์ข้อความ\.\.\."/);
   assert.match(html, /src="src\/app\.js"><\/script>/);
 });

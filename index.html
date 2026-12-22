@@ -146,6 +146,10 @@
   .card > summary .ico svg{width:17px;height:17px}
   .card > summary .ttl{min-width:0}
   .card > summary .ttl small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:1px}
+  .ext-link{color:#6D28D9;font-weight:500;text-decoration:none;text-underline-offset:2px}
+  .ext-link:hover{color:#7C3AED;text-decoration:underline}
+  .card-link{margin:0;font-size:12.5px}
+  .login-signup{display:block!important;text-align:center;padding-top:4px}
   .card-body{padding:0 16px 16px;display:grid;gap:10px}
   .card-body > p{margin:0;color:var(--muted);line-height:1.6;font-size:13px}
   .card-body code{font-family:var(--mono);font-size:12px;background:var(--surface-soft);color:var(--accent-2);padding:1px 6px;border-radius:6px}
@@ -382,7 +386,7 @@
       <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
       <div class="brand-text">
         <h1>SYDEAR Agent</h1>
-        <p>เอเจนต์ของคุณ ใช้เครดิต SYDEAR Gateway</p>
+        <p>ผู้ช่วย AI ส่วนตัวของท่าน ใช้งานด้วยเครดิต SYDEAR Gateway</p>
       </div>
     </div>
     <div class="spacer"></div>
@@ -411,13 +415,14 @@
   <div class="login-card">
     <div class="login-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
     <strong>เข้าสู่ระบบด้วยบัญชี SYDEAR</strong>
-    <p>โหมด Core ต้องใช้บัญชีสมาชิก SYDEAR ก่อนตั้งค่าและคุยกับเอเจนต์</p>
+    <p>กรุณาเข้าสู่ระบบด้วยบัญชี SYDEAR เพื่อตั้งค่าและเริ่มสนทนากับผู้ช่วย AI</p>
     <a class="login-cta" id="loginLink" href="https://portal.sydear.space">เข้าสู่ระบบด้วย SYDEAR
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
     <ul class="login-points">
-      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>ใช้เครดิต SYDEAR Gateway ของบัญชีคุณ ไม่ต้องวางคีย์เอง</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>ใช้เครดิต SYDEAR Gateway ของบัญชีท่าน โดยไม่ต้องกรอกคีย์ด้วยตนเอง</li>
       <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>คีย์และโทเคนถูกเก็บเข้ารหัสบนเซิร์ฟเวอร์</li>
-      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>ล็อกอินเสร็จแล้วกลับมาที่หน้านี้ทันที</li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>เมื่อเข้าสู่ระบบเรียบร้อยแล้ว ระบบจะนำท่านกลับมายังหน้านี้โดยอัตโนมัติ</li>
+      <li class="login-signup">ยังไม่มีบัญชี SYDEAR? <a class="ext-link" href="https://sydear.space/console/" target="_blank" rel="noopener noreferrer">สมัครสมาชิกหรือเข้าสู่ระบบที่ SYDEAR Console</a></li>
     </ul>
   </div>
 </div>
@@ -430,7 +435,7 @@
   </div>
   <div class="credit-card">
     <div class="eyebrow">SYDEAR Agent</div>
-    <div class="big" id="settingsWho">ผู้ช่วยส่วนตัวของคุณ</div>
+    <div class="big" id="settingsWho">ผู้ช่วย AI ส่วนตัวของท่าน</div>
     <div class="sub" id="settingsSummary">ใช้เครดิต SYDEAR Gateway · เลือกโมเดลได้จากแถบด้านบน</div>
   </div>
 
@@ -438,7 +443,7 @@
   <div class="card-body">
     <div class="row">
       <label for="apiKey">SYDEAR Gateway API key</label>
-      <input id="apiKey" type="password" placeholder="วางคีย์ของคุณที่นี่ เก็บในเบราว์เซอร์เครื่องนี้เท่านั้น" autocomplete="off">
+      <input id="apiKey" type="password" placeholder="กรอกคีย์ของท่าน (จัดเก็บในเบราว์เซอร์นี้เท่านั้น)" autocomplete="off">
     </div>
     <div class="row">
       <button id="saveKey" type="button">บันทึกคีย์</button>
@@ -446,12 +451,13 @@
       <button id="clearSydearKey" class="ghost core-only" type="button">ลบคีย์ SYDEAR</button>
     </div>
     <div><span class="pill" id="keyState"></span></div>
+    <p class="card-link">จัดการบัญชี เครดิต และคีย์ API ได้ที่ <a class="ext-link" href="https://sydear.space/console/" target="_blank" rel="noopener noreferrer">SYDEAR Console</a></p>
   </div></details>
 
   <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="ttl">ห้องสนทนา<small>บันทึกและเปิดประวัติแชท</small></span></summary>
   <div class="card-body">
     <label class="switch"><input type="checkbox" id="persistHistory">
-      บันทึกประวัติถาวรในเบราว์เซอร์นี้ (ปิดอยู่ = ประวัติหายเมื่อปิดหน้า)</label>
+      บันทึกประวัติการสนทนาไว้ในเบราว์เซอร์นี้ (หากปิดการบันทึก ประวัติจะถูกลบเมื่อปิดหน้า)</label>
     <div class="row">
       <input id="sessionSearch" type="text" placeholder="ค้นหาห้องสนทนา" aria-label="ค้นหาห้องสนทนา">
       <button id="newSession" type="button">ห้องใหม่</button>
@@ -461,14 +467,14 @@
     <p id="storageWarning" role="alert"></p>
   </div></details>
 
-  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.2 5.3L20 9l-4.5 3.8L17 18l-5-3-5 3 1.5-5.2L4 9l5.8-.7z"/></svg></span><span class="ttl">สกิลในเครื่อง<small>เปิดหรือปิดสกิลที่มากับเอเจนต์</small></span></summary>
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.2 5.3L20 9l-4.5 3.8L17 18l-5-3-5 3 1.5-5.2L4 9l5.8-.7z"/></svg></span><span class="ttl">สกิลของผู้ช่วย AI<small>เปิดหรือปิดสกิลที่มาพร้อมกับระบบ</small></span></summary>
   <div class="card-body"><div id="skills"></div></div></details>
 
-  <details class="card" id="memoryDetails"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a4 4 0 0 0-4 4 3.5 3.5 0 0 0-1 6.8V17a3 3 0 0 0 5 2.2A3 3 0 0 0 17 17v-2.2A3.5 3.5 0 0 0 16 8a4 4 0 0 0-4-4z"/><path d="M12 4v15"/></svg></span><span class="ttl">ความจำส่วนตัว<small>สิ่งที่เอเจนต์จำเกี่ยวกับคุณ</small></span></summary>
+  <details class="card" id="memoryDetails"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a4 4 0 0 0-4 4 3.5 3.5 0 0 0-1 6.8V17a3 3 0 0 0 5 2.2A3 3 0 0 0 17 17v-2.2A3.5 3.5 0 0 0 16 8a4 4 0 0 0-4-4z"/><path d="M12 4v15"/></svg></span><span class="ttl">ความจำส่วนตัว<small>ข้อมูลที่ผู้ช่วย AI จดจำเกี่ยวกับท่าน</small></span></summary>
   <div class="card-body">
-    <p>เก็บในเบราว์เซอร์ ความจำที่เกี่ยวข้องและเปิดใช้จะส่งให้โมเดล ห้ามใส่รหัสลับ
-    ลบความจำจะไม่ลบประวัติแชท และลบห้องสนทนาจะไม่ลบความจำระยะยาว</p>
-    <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น เรียกฉันว่าไซเดียร์ ตอบเป็นภาษาไทย"></textarea>
+    <p>ความจำถูกจัดเก็บไว้ในเบราว์เซอร์ และระบบจะส่งเฉพาะความจำที่เกี่ยวข้องที่เปิดใช้งานอยู่ให้โมเดล กรุณาอย่าบันทึกรหัสผ่านหรือข้อมูลลับ
+    การลบความจำจะไม่ลบประวัติการสนทนา และการลบห้องสนทนาจะไม่ลบความจำระยะยาว</p>
+    <textarea id="memory" maxlength="2000" rows="3" placeholder="เช่น กรุณาเรียกฉันว่าไซเดียร์ และตอบเป็นภาษาไทย"></textarea>
     <div class="row"><button id="saveMemory">บันทึกความจำ</button> <span class="pill" id="saved" role="status"></span></div>
     <div class="row">
       <input id="newMemory" type="text" placeholder="เพิ่มความจำรายการใหม่" aria-label="เพิ่มความจำ">
@@ -480,45 +486,45 @@
     <pre id="memoryPreview">ไม่มี</pre>
   </div></details>
 
-  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="ttl">InstaBox Sandbox · เครื่องทำงาน<small>ไม่บังคับ ใช้เมื่ออยากให้เอเจนต์มีเครื่องทำงาน</small></span></summary>
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="ttl">InstaBox Sandbox · เครื่องทำงาน<small>ทางเลือกเสริม สำหรับให้ผู้ช่วย AI ใช้งานเครื่องทำงานเสมือน</small></span></summary>
   <div class="card-body">
-    <p>ค่าเริ่มต้นคือไม่ต่อเครื่อง แชท ความจำ สกิล และ MCP ใช้ได้โดยไม่มีค่าเครื่อง
-    ถ้าต้องการเครื่อง ให้สมัคร InstaBox free tier เอง แล้วใส่ <code>INSTABOX_API_KEY</code>
-    รูปแบบ <code>ibk_...</code> คีย์นี้แยกจากคีย์ SYDEAR และถูกส่งเฉพาะในหัวข้อ
-    <code>X-API-Key</code> ไปที่ api.instabox.sh ดูคู่มือใน repo ที่ docs/instabox-setup-th.md</p>
+    <p>เครื่องทำงานเป็นบริการเสริม โดยค่าเริ่มต้นระบบจะไม่เชื่อมต่อเครื่อง และท่านยังใช้งานการสนทนา ความจำ สกิล และ MCP ได้ตามปกติโดยไม่มีค่าใช้จ่ายด้านเครื่อง
+    หากต้องการใช้งาน กรุณา<a class="ext-link" href="https://dashboard.instabox.sh/signup" target="_blank" rel="noopener noreferrer">สมัครใช้งาน InstaBox</a>
+    จากนั้นสร้างคีย์ API ได้ที่หน้า <a class="ext-link" href="https://dashboard.instabox.sh/api-keys" target="_blank" rel="noopener noreferrer">API keys ของ InstaBox</a>
+    แล้วนำคีย์ที่ขึ้นต้นด้วย <code>ibk_</code> มากรอกในช่องด้านล่าง คีย์นี้แยกจากคีย์ SYDEAR และถูกจัดเก็บอย่างปลอดภัย</p>
     <div class="row">
       <label for="computeProvider">ผู้ให้บริการเครื่อง</label>
       <select id="computeProvider" aria-label="ผู้ให้บริการเครื่อง">
-        <option value="none">none · ไม่ต่อเครื่อง</option>
-        <option value="instabox">instabox · เครื่องของคุณ</option>
+        <option value="none">ไม่เชื่อมต่อเครื่อง (ค่าเริ่มต้น)</option>
+        <option value="instabox">InstaBox · เครื่องทำงานของท่าน</option>
       </select>
     </div>
     <div class="row">
       <input id="instaboxKey" type="password" autocomplete="off" aria-label="InstaBox API key"
-             placeholder="ibk_... เก็บในเบราว์เซอร์นี้เท่านั้น">
+             placeholder="คีย์ InstaBox ibk_... (จัดเก็บในเบราว์เซอร์นี้เท่านั้น)">
       <input id="instaboxMachine" type="text" aria-label="รหัสเครื่อง InstaBox"
-             placeholder="รหัสเครื่อง m_... ถ้ามีอยู่แล้ว">
+             placeholder="รหัสเครื่อง m_... (หากมีอยู่แล้ว)">
       <input id="instaboxMachineName" type="text" aria-label="ชื่อเครื่อง InstaBox"
-             placeholder="ชื่อเครื่อง ถ้าไม่ระบุรหัส">
+             placeholder="ชื่อเครื่อง (กรณีไม่ระบุรหัสเครื่อง)">
     </div>
     <div class="row">
       <button id="saveCompute" type="button">บันทึกเครื่อง</button>
-      <button class="ghost" id="checkCompute" type="button">เช็กสถานะเครื่อง</button>
+      <button class="ghost" id="checkCompute" type="button">ตรวจสอบสถานะ</button>
       <button class="ghost" id="clearInstaboxKey" type="button">ลบคีย์เครื่อง</button>
-      <button class="ghost" id="pauseCompute" type="button">พักเครื่อง</button>
+      <button class="ghost" id="pauseCompute" type="button">พักการทำงาน</button>
     </div>
-    <div><span class="pill" id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ต้นทุนเครื่อง 0</span></div>
+    <div><span class="pill" id="computeState" role="status">ยังไม่ได้เชื่อมต่อเครื่อง · ไม่มีค่าใช้จ่ายด้านเครื่อง</span></div>
   </div></details>
 
-  <details class="card core-only" id="telegramPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 3-10 18-3-8-8-3z"/><path d="M22 3 9 13"/></svg></span><span class="ttl">Telegram Bot<small>คุยกับเอเจนต์ผ่านบอทส่วนตัว</small></span></summary>
+  <details class="card core-only" id="telegramPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 3-10 18-3-8-8-3z"/><path d="M22 3 9 13"/></svg></span><span class="ttl">Telegram Bot<small>สนทนากับผู้ช่วย AI ผ่านบอทส่วนตัว</small></span></summary>
   <div class="card-body">
-    <p>ตั้งค่าบอทส่วนตัวจากหน้านี้ได้เลย ไม่ต้องแก้ไฟล์ .env โทเคนถูกเก็บเข้ารหัสบนเซิร์ฟเวอร์
-    และจะไม่ถูกส่งกลับมาแสดงแบบเต็ม</p>
+    <p>ท่านสามารถตั้งค่าบอท Telegram ส่วนตัวได้จากหน้านี้ โทเคนจะถูกจัดเก็บแบบเข้ารหัสบนเซิร์ฟเวอร์ และจะไม่ถูกแสดงกลับมาแบบเต็ม
+    หากยังไม่มีบอท กรุณาสร้างบอทและรับโทเคนได้ที่ <a class="ext-link" href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather บน Telegram</a></p>
     <div class="row">
       <input id="telegramToken" type="password" autocomplete="off" aria-label="Telegram bot token"
-             placeholder="โทเคนบอทจาก BotFather">
+             placeholder="โทเคนบอทจาก @BotFather">
       <input id="telegramOwnerId" type="text" aria-label="Telegram owner id"
-             placeholder="รหัสผู้ใช้ Telegram ของคุณ">
+             placeholder="รหัสผู้ใช้ Telegram ของท่าน">
     </div>
     <label class="switch"><input type="checkbox" id="telegramEnabled"> เปิดบอท Telegram</label>
     <div class="row">
@@ -528,15 +534,15 @@
     <div><span class="pill" id="telegramState" role="status">หยุดอยู่</span></div>
   </div></details>
 
-  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><circle cx="8" cy="17" r="1.6" fill="currentColor"/></svg></span><span class="ttl">ขั้นสูง · ปลายทางโมเดลกำหนดเอง<small>ใช้เฉพาะเมื่อต้องการ endpoint อื่น</small></span></summary>
+  <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="1.6" fill="currentColor"/><circle cx="15" cy="12" r="1.6" fill="currentColor"/><circle cx="8" cy="17" r="1.6" fill="currentColor"/></svg></span><span class="ttl">ขั้นสูง · ปลายทางโมเดลกำหนดเอง<small>ใช้เมื่อต้องการเชื่อมต่อปลายทางอื่น</small></span></summary>
   <div class="card-body">
-    <p>ค่าเริ่มต้นใช้ SYDEAR Gateway ที่ https://sydear.space/v1 เปิดตัวเลือกนี้เฉพาะเมื่อต้องการ
-    OpenAI-compatible endpoint อื่น ระบบจะยืนยัน origin ก่อนใช้ และไม่ส่งคีย์ตาม redirect ข้ามโดเมน</p>
+    <p>โดยค่าเริ่มต้น ระบบใช้ SYDEAR Gateway ที่ https://sydear.space/v1 กรุณาเปิดตัวเลือกนี้เฉพาะเมื่อต้องการใช้ปลายทางที่รองรับรูปแบบ OpenAI API จากผู้ให้บริการอื่น
+    ระบบจะขอให้ท่านยืนยันโดเมนปลายทางก่อนใช้งาน และจะไม่ส่งคีย์ตามการเปลี่ยนเส้นทางไปยังโดเมนอื่น</p>
     <label class="switch"><input type="checkbox" id="customProvider"> ใช้ปลายทางกำหนดเอง</label>
     <div class="row">
       <input id="customBaseUrl" type="text" aria-label="Custom base URL" placeholder="https://example.com/v1">
       <input id="customKey" type="password" autocomplete="off" aria-label="Custom provider key"
-             placeholder="คีย์ของปลายทางนี้ แยกจากคีย์ SYDEAR">
+             placeholder="คีย์ของปลายทางนี้ (แยกจากคีย์ SYDEAR)">
       <button id="saveAdvanced" type="button">บันทึกปลายทาง</button>
     </div>
     <div><span class="pill" id="advancedState" role="status">ใช้ SYDEAR Gateway ตามค่าเริ่มต้น</span></div>
@@ -544,12 +550,12 @@
 
   <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg></span><span class="ttl">เครื่องมือภายนอก · MCP<small>เชื่อมเซิร์ฟเวอร์เครื่องมือที่ไว้ใจได้</small></span></summary>
   <div class="card-body">
-    <p>เชื่อมต่อเฉพาะเซิร์ฟเวอร์ที่ไว้ใจได้และเปิด CORS เครื่องมือและผลลัพธ์จะส่งให้โมเดล การเชื่อมต่อมีผลจนกว่าจะโหลดหน้าใหม่</p>
+    <p>กรุณาเชื่อมต่อเฉพาะเซิร์ฟเวอร์ที่ท่านไว้วางใจและอนุญาตการเชื่อมต่อจากเว็บไซต์นี้ รายการเครื่องมือและผลลัพธ์จะถูกส่งให้โมเดล และการเชื่อมต่อจะมีผลจนกว่าจะโหลดหน้าใหม่</p>
     <div id="servers" style="display:grid;gap:8px"></div>
     <div class="row">
       <input id="serverName" type="text" aria-label="ชื่อ MCP" placeholder="ชื่อ เช่น weather">
       <input id="serverUrl" type="text" aria-label="URL" placeholder="https://example.org/mcp">
-      <input id="serverToken" type="password" autocomplete="off" aria-label="MCP token" placeholder="MCP token (ถ้ามี)">
+      <input id="serverToken" type="password" autocomplete="off" aria-label="MCP token" placeholder="โทเคน MCP (ถ้ามี)">
       <button id="connect">เชื่อมต่อ</button>
     </div>
     <p id="status" role="status"></p>
@@ -560,14 +566,14 @@
   <div class="empty" id="empty">
     <div class="welcome-card">
       <div class="welcome-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
-      <strong>สวัสดี ฉันคือ SYDEAR Agent</strong>
-      <p class="lead">เลือกโมเดล แล้วสั่งงานได้เลย ฉันเรียกเครื่องมืออย่างนาฬิกาให้ได้ด้วย</p>
+      <strong>ยินดีต้อนรับสู่ SYDEAR Agent</strong>
+      <p class="lead">กรุณาเลือกโมเดล แล้วพิมพ์คำสั่งที่ต้องการ ระบบสามารถเรียกใช้เครื่องมือ เช่น นาฬิกา เพื่อช่วยตอบคำถามได้</p>
       <div class="welcome-meta"><span id="welcomeModel"></span><span id="welcomeCredit" class="core-only"></span></div>
       <div class="starters" id="starters">
-        <button type="button" data-prompt="เช็กเวลากรุงเทพตอนนี้ ใช้นาฬิกาให้หน่อย"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>เช็กเวลากรุงเทพตอนนี้</button>
-        <button type="button" data-prompt="ช่วยสรุปงานให้หน่อย ฉันจะวางรายละเอียดงานให้ต่อ"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>ช่วยสรุปงานให้หน่อย</button>
-        <button type="button" data-prompt="ช่วยคิดไอเดียโพสต์สำหรับโซเชียลให้หน่อย"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg></span>ช่วยคิดไอเดียโพสต์</button>
-        <button type="button" data-prompt="ทดสอบเรียกเครื่องมือ ตอนนี้กี่โมงแล้ว"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"/></svg></span>ทดสอบเรียกเครื่องมือ</button>
+        <button type="button" data-prompt="กรุณาตรวจสอบเวลาที่กรุงเทพฯ ขณะนี้โดยใช้นาฬิกา"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>ตรวจสอบเวลาที่กรุงเทพฯ</button>
+        <button type="button" data-prompt="ช่วยสรุปงาน โดยฉันจะระบุรายละเอียดของงานในข้อความถัดไป"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>ช่วยสรุปงาน</button>
+        <button type="button" data-prompt="ช่วยคิดไอเดียโพสต์สำหรับโซเชียลมีเดีย"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg></span>ช่วยคิดไอเดียโพสต์</button>
+        <button type="button" data-prompt="ทดสอบเรียกเครื่องมือ ตอนนี้กี่โมงแล้ว"><span class="s-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2-2z"/></svg></span>ทดสอบการเรียกใช้เครื่องมือ</button>
       </div>
     </div>
   </div>
@@ -579,7 +585,7 @@
   <button class="attach-btn" id="attachBtn" type="button" aria-label="แนบรูปหรือไฟล์" title="แนบรูปหรือไฟล์"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.05 12.25 20.2a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
   <input id="attachInput" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.json,.csv,.tsv,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.html,.htm,.css,.xml,.yaml,.yml,.log,.sql,.sh,.bash,.toml,.ini,.cfg,.conf,.env,.svg,text/*">
   <button id="memoryIndicator" type="button">ความจำ: ไม่มี</button>
-  <textarea id="input" rows="1" placeholder="พิมพ์ข้อความสั่งงาน..." aria-label="พิมพ์ข้อความสั่งงาน"></textarea>
+  <textarea id="input" rows="1" placeholder="พิมพ์ข้อความ..." aria-label="พิมพ์ข้อความถึงผู้ช่วย AI"></textarea>
   <button id="stop" type="button" hidden><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>หยุด</button>
   <button class="send-btn" id="send" type="submit" aria-label="ส่ง" title="ส่ง"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
 </form>

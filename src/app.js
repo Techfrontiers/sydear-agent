@@ -908,10 +908,13 @@ function syncSendState() {
   // Visual-only disabled state: a disabled submit button would make
   // form.requestSubmit() a no-op, and submit already ignores empty input.
   const inactive = Boolean(current) || !inputEl.value.trim() || Boolean(inputEl.disabled);
+  // Only the unauthenticated gate may really disable the button.
+  sendBtn.disabled = Boolean(inputEl.disabled);
   sendBtn.classList?.toggle?.("inactive", inactive);
   sendBtn.setAttribute?.("aria-disabled", String(inactive));
 }
-inputEl?.addEventListener?.("input", syncSendState);
+for (const type of ["input", "change", "keyup", "compositionend", "paste", "cut"])
+  inputEl?.addEventListener?.(type, () => setTimeout(syncSendState, 0));
 syncSendState();
 
 function setBusy(busy) {
@@ -967,7 +970,10 @@ const baseSubmit = $("composer").onsubmit;
 if (typeof baseSubmit === "function") {
   $("composer").onsubmit = async event => {
     setBusy(true);
-    if (sendBtn) sendBtn.disabled = true;
+    // Never disable the submit button here: a disabled submit button makes
+    // clicks and form.requestSubmit() do nothing, and the next turn could
+    // never be sent. The base handler ignores submits while a turn runs.
+    syncSendState();
     try { await baseSubmit(event); }
     finally {
       setBusy(false);
@@ -986,3 +992,28 @@ if (typeof MutationObserver === "function") {
   }
   syncStatusPills();
 }
+
+// ---------- Mobile keyboard: keep header + composer inside the visible area ----------
+// Android Chrome resizes the layout via interactive-widget=resizes-content.
+// Fallback for browsers that only shrink visualViewport: size the shell to the
+// visible viewport and undo any document scroll that would push the header away.
+(() => {
+  const vv = globalThis.visualViewport;
+  const root = document.documentElement;
+  if (!vv || !root?.style?.setProperty) return;
+  const sync = () => {
+    const h = Math.round(vv.height);
+    if (h > 0) root.style.setProperty("--app-h", h + "px");
+    if ((globalThis.scrollY || root.scrollTop || 0) !== 0 || (vv.offsetTop || 0) > 0)
+      globalThis.scrollTo?.(0, 0);
+    if (chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 160)
+      chatEl.scrollTop = chatEl.scrollHeight;
+  };
+  vv.addEventListener?.("resize", sync);
+  vv.addEventListener?.("scroll", sync);
+  globalThis.addEventListener?.("scroll", () => {
+    if ((globalThis.scrollY || 0) !== 0) globalThis.scrollTo?.(0, 0);
+  });
+  inputEl?.addEventListener?.("focus", () => setTimeout(sync, 300));
+  sync();
+})();

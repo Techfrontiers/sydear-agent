@@ -424,3 +424,50 @@ test("stage 2.4 review: cross-tab memory sync, unseen-memory confirm, migration"
   await waitFor(`document.getElementById('memoryList').textContent.includes('ข้ามแท็บ')`,
     "migrated memory listed");
 });
+
+test("regression: send button click sends a second message; user bubble right, avatar visible",
+  { skip: !chromeBin && "no chromium binary" }, async t => {
+  const server = createWebServer(process.cwd());
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  const { proc, send, evaluate, waitFor } = await launch();
+  t.after(() => proc.kill());
+  await send("Page.enable"); await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: MOCK });
+  await send("Emulation.setDeviceMetricsOverride",
+    { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send("Page.navigate", { url: base });
+  await waitFor("document.querySelectorAll('#model option').length === 9", "load");
+  await evaluate("document.getElementById('toggleSettings').click();" +
+    "document.getElementById('apiKey').value = 'mock-key';" +
+    "document.getElementById('saveKey').click();" +
+    "window.__confirmResult = true;");
+  const userMessages = "[...document.querySelectorAll('#chat .msg.user')].map(e => e.textContent)";
+  const clickSend = text => "(() => { const i = document.getElementById('input'); i.value = '" + text + "';" +
+    "i.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('send').click(); })()";
+  await evaluate(clickSend("STALL first"));
+  await waitFor("document.body.innerText.includes('partial')", "first stream");
+  await evaluate("document.getElementById('stop').click()");
+  await waitFor("document.body.innerText.includes('หยุดแล้ว')", "stopped");
+  await waitFor("document.getElementById('send').hidden === false", "send visible again");
+  assert.equal(await evaluate("document.getElementById('send').disabled"), false,
+    "send button not disabled after the first message");
+  await evaluate(clickSend("STALL second"));
+  await waitFor(userMessages + ".includes('STALL second')", "second message sent by clicking send");
+  await evaluate("document.getElementById('stop').click()");
+  await waitFor("document.getElementById('send').hidden === false", "send visible after second");
+  assert.equal(await evaluate("document.getElementById('send').disabled"), false);
+
+  const layout = JSON.parse(await evaluate("JSON.stringify((() => {" +
+    "const chat = document.getElementById('chat').getBoundingClientRect();" +
+    "const user = document.querySelector('#chat .msg.user').getBoundingClientRect();" +
+    "const avatar = getComputedStyle(document.querySelector('#chat .msg.assistant:not(.tool)'), '::before');" +
+    "return { rightGap: chat.right - user.right, leftGap: user.left - chat.left," +
+    " bgColor: avatar.backgroundColor, bgImage: avatar.backgroundImage.slice(0, 40) };" +
+    "})())"));
+  assert.ok(layout.rightGap < 24, "user bubble hugs the right edge: " + JSON.stringify(layout));
+  assert.ok(layout.leftGap > layout.rightGap, "user bubble is right aligned: " + JSON.stringify(layout));
+  assert.notEqual(layout.bgColor, "rgba(0, 0, 0, 0)", "assistant avatar has a background");
+  assert.match(layout.bgImage, /svg/);
+});

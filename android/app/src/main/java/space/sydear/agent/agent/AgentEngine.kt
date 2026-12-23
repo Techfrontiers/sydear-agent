@@ -349,7 +349,7 @@ class AgentEngine(
         } else msg.content
         val obj = JSONObject().put("role", msg.role).put("content", content)
         if (!msg.toolCallId.isNullOrBlank()) obj.put("tool_call_id", msg.toolCallId)
-        if (!msg.name.isNullOrBlank()) obj.put("name", msg.name)
+        // Do not send "name" on tool messages: upstream rejects it with 400.
         if (!msg.toolCallsJson.isNullOrBlank()) obj.put("tool_calls", JSONArray(msg.toolCallsJson))
         return obj
     }

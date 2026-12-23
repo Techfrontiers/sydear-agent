@@ -29,6 +29,7 @@ import {
 import { formatScheduleThai } from "./routines.js";
 import { registerWebTools } from "./web-tools.js";
 import { registerSelfManagementTools } from "./self-tools.js";
+import { registerLocationTool } from "./location-tools.js";
 import { createVoiceController, SPEAK_LABEL } from "./voice.js";
 import { filterSessions, formatSessionMarkdown, safeExportFilename } from "./chat-export.js";
 import {
@@ -1230,6 +1231,10 @@ $("composer").onsubmit = async e => {
     registerWebTools(registry, coreSyncActive() ? {
       search: (query, limit) => coreClient.webSearch(query, limit),
       fetchPage: (url, maxChars) => coreClient.webFetch(url, maxChars),
+    } : {});
+    // get_location: ขอตำแหน่งจากเบราว์เซอร์ (เบราว์เซอร์ถามสิทธิ์เอง) แล้วแปลงเป็นชื่อพื้นที่ผ่าน Core เมื่อเข้าสู่ระบบ
+    registerLocationTool(registry, coreSyncActive() ? {
+      reverseGeocode: (lat, lng, signal) => coreClient.reverseGeocode(lat, lng, signal),
     } : {});
     // Self-management tools: identity_update, routine_*, skill_*, job_*
     registerSelfManagementTools(registry, {

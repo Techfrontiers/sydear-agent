@@ -24,6 +24,7 @@ const TOOL_STATUS_LABELS = {
   job_start: "กำลังเริ่มงานเบื้องหลัง…",
   connector_draft: "กำลังสร้างฉบับร่างการเชื่อมต่อ…",
   local_clock: "กำลังตรวจสอบเวลาปัจจุบัน…",
+  get_location: "กำลังขอตำแหน่งปัจจุบัน…",
 };
 
 export function toolStatusLabel(name) {

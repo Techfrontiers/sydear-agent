@@ -107,7 +107,7 @@ test("self-tools: routine_*, skill_*, job_* persist in Core DB with user isolati
       const copy = approvalCopy(mut, regA.describe(mut));
       assert.ok(copy.title.includes("อนุญาต"), mut);
       assert.ok(!copy.text.includes("{"), "no raw JSON in SweetAlert copy");
-      assert.equal(approvalScope(mut, regA.describe(mut)), "self:manage");
+      assert.equal(approvalScope(mut, regA.describe(mut)), "self:" + mut);
     }
 
     // Routines CRUD

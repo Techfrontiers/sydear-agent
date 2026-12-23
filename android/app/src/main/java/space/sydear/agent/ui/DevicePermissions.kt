@@ -45,7 +45,7 @@ fun DevicePermissionsSection(
     }
     Column(Modifier.fillMaxWidth()) {
         Text("สิทธิ์การเข้าถึงอุปกรณ์", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-        Text("แอปจะขอสิทธิ์เมื่อท่านกดอนุญาต หรือเมื่อผู้ช่วยต้องใช้เครื่องมือนั้น ไม่ขอสิทธิ์ทั้งหมดตอนเปิดแอป", color = TextMuted, fontSize = 12.sp)
+        Text("จัดการสิทธิ์ทั้งหมดได้ที่นี่ เปิดหรือปิดเมื่อไหร่ก็ได้", color = TextMuted, fontSize = 12.sp)
         Spacer(Modifier.height(8.dp))
         statuses.forEach { status ->
             PermissionRow(
@@ -71,6 +71,33 @@ fun DevicePermissionsSection(
                 },
                 onRefresh = { tick++ },
             )
+        }
+        // Camera + install-updates are managed here too (also asked on first run).
+        val cameraGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, Manifest.permission.CAMERA,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("กล้อง")
+                Text(if (cameraGranted) "อนุญาตแล้ว" else "ยังไม่อนุญาต", color = if (cameraGranted) AccentSoft else TextMuted, fontSize = 12.sp)
+                Text("ถ่ายรูปแล้วแนบส่งในแชตให้ผู้ช่วยช่วยดู", color = TextMuted, fontSize = 12.sp)
+            }
+            if (!cameraGranted) {
+                Button(onClick = { permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA)) }) { Text("อนุญาต") }
+            }
+        }
+        val installGranted = space.sydear.agent.update.AppUpdater.canInstall(context)
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("ติดตั้งอัปเดตจากแอปนี้")
+                Text(if (installGranted) "อนุญาตแล้ว" else "ยังไม่อนุญาต", color = if (installGranted) AccentSoft else TextMuted, fontSize = 12.sp)
+                Text("ให้แอปติดตั้งเวอร์ชันใหม่ของตัวเองได้เมื่อท่านกดอัปเดต", color = TextMuted, fontSize = 12.sp)
+            }
+            if (!installGranted) {
+                Button(onClick = { space.sydear.agent.update.AppUpdater.openInstallPermissionSettings(context) }) {
+                    Text("เปิดหน้าตั้งค่า")
+                }
+            }
         }
         if (!app.store.deviceFolderUri.isNullOrBlank()) {
             Text("โฟลเดอร์ที่เลือกพร้อมให้ผู้ช่วยอ่านและบันทึกไฟล์", color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))

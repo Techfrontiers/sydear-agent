@@ -49,38 +49,90 @@ const SELF_COPY = {
   },
 };
 
-// Scope used for "อนุญาตตลอดไป": all InstaBox compute tools share one scope;
-// remote MCP tools are scoped per server (name + endpoint).
+// Scope used for "อนุญาตตลอดไป": scoped per tool so approving a harmless
+// action (e.g. pause) never silently approves a dangerous one (e.g. exec).
 export function approvalScope(name, descriptor) {
-  if (descriptor?.kind === "compute") return "compute:" + (descriptor.serverName || "instabox");
-  if (descriptor?.kind === "self") return "self:manage";
+  const tool = cleanName(name) || "tool";
+  if (descriptor?.kind === "compute") return "compute:" + (descriptor.serverName || "instabox") + ":" + tool;
+  if (descriptor?.kind === "self") return "self:" + tool;
+  if (descriptor?.kind === "local") return "local:" + tool;
   const server = String(descriptor?.serverName || "");
   const endpoint = String(descriptor?.endpoint || "");
-  return "mcp:" + server + "@" + endpoint;
+  return "mcp:" + server + "@" + endpoint + ":" + tool;
+}
+
+// Short, redacted summary of the real arguments so the user sees exactly
+// what they are approving (command, path, URL, prompt...).
+export function summarizeArgs(args) {
+  if (!args || typeof args !== "object") return "";
+  const parts = [];
+  for (const [key, value] of Object.entries(args)) {
+    if (/key|token|secret|password|credential/i.test(key)) {
+      parts.push(key + ": [ซ่อนไว้]");
+      continue;
+    }
+    let text = typeof value === "string" ? value : JSON.stringify(value);
+    if (text == null) continue;
+    text = text.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    if (text.length > 240) text = text.slice(0, 240) + "… (" + text.length + " ตัวอักษร)";
+    parts.push(key + ": " + text);
+    if (parts.join("\n").length > 700) break;
+  }
+  return parts.join("\n").slice(0, 800);
 }
 
 function cleanName(value) {
   return String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 80);
 }
 
-// Concise formal Thai copy. Never includes raw tool arguments.
-export function approvalCopy(name, descriptor) {
+const OUTBOUND_COPY = {
+  artifact_publish: {
+    title: "อนุญาตให้เผยแพร่ตัวอย่างเว็บเป็นลิงก์สาธารณะ?",
+    text: "เนื้อหาที่เผยแพร่จะเปิดดูได้จากลิงก์สาธารณะ ตรวจว่าไม่มีข้อมูลส่วนตัวก่อนอนุญาต",
+  },
+  web_fetch: {
+    title: "อนุญาตให้เปิดเว็บไซต์ภายนอก?",
+    text: "ผู้ช่วย AI ต้องการดึงเนื้อหาจาก URL ภายนอกด้านล่าง",
+  },
+  compute_screenshot: {
+    title: "อนุญาตให้จับภาพหน้าจอเครื่องทำงาน?",
+    text: "ภาพหน้าจออาจมีข้อมูลที่เปิดค้างอยู่บนเครื่องทำงาน",
+  },
+  identity_update: {
+    title: "อนุญาตให้เปลี่ยนตัวตนของผู้ช่วย?",
+    text: "ชื่อและบุคลิกใหม่จะมีผลกับทุกบทสนทนาต่อจากนี้",
+  },
+};
+
+// Concise formal Thai copy, including a redacted summary of real arguments.
+export function approvalCopy(name, descriptor, args) {
+  const detail = summarizeArgs(args);
+  const withDetail = copy => detail ? { ...copy, text: copy.text + "\n\n" + detail } : copy;
+  if (OUTBOUND_COPY[name]) return withDetail(OUTBOUND_COPY[name]);
   if (descriptor?.kind === "compute") {
-    return {
+    return withDetail({
       title: COMPUTE_TITLES[name] || "อนุญาตให้ใช้งานเครื่องทำงาน?",
       text: "ผู้ช่วย AI ต้องการใช้งานเครื่องทำงาน (InstaBox) เพื่อดำเนินการตามคำขอของท่าน",
-    };
+    });
   }
   if (descriptor?.kind === "self") {
-    return SELF_COPY[name] || {
+    return withDetail(SELF_COPY[name] || {
       title: "อนุญาตให้จัดการการตั้งค่าบัญชี?",
       text: "ผู้ช่วย AI ต้องการจัดการข้อมูลในบัญชีของท่านเพื่อดำเนินการตามคำขอ",
-    };
+    });
   }
-  return {
+  if (descriptor?.kind === "local") {
+    return withDetail({
+      title: "อนุญาตให้ใช้เครื่องมือนี้?",
+      text: 'ผู้ช่วย AI ต้องการใช้เครื่องมือ "' + cleanName(name) + '"',
+    });
+  }
+  return withDetail({
     title: "อนุญาตให้เรียกใช้เครื่องมือภายนอก?",
-    text: 'ผู้ช่วย AI ต้องการเรียกใช้เครื่องมือ "' + cleanName(name) + '" จากเซิร์ฟเวอร์ภายนอก',
-  };
+    text: 'ผู้ช่วย AI ต้องการเรียกใช้เครื่องมือ "' + cleanName(name) + '" จากเซิร์ฟเวอร์ภายนอก' +
+      (descriptor?.endpoint ? "\nปลายทาง: " + String(descriptor.endpoint).slice(0, 200) : ""),
+  });
 }
 
 function store(storage) {
@@ -135,7 +187,7 @@ export async function confirmDialog({
   const result = await lib.fire({
     ...BASE,
     icon,
-    title,
+    titleText: title,
     text,
     showCancelButton: true,
     confirmButtonText: confirmText,
@@ -167,7 +219,7 @@ export async function confirmWithContent({ title, text = "", content = "", confi
   const result = await lib.fire({
     ...BASE,
     icon,
-    title,
+    titleText: title,
     html: wrap,
     showCancelButton: true,
     confirmButtonText: confirmText,
@@ -182,7 +234,7 @@ export async function promptDialog({ title, value = "", confirmText = "บัน
   if (!lib) return globalThis.prompt?.(title, value) ?? null;
   const result = await lib.fire({
     ...BASE,
-    title,
+    titleText: title,
     input: "text",
     inputValue: value,
     showCancelButton: true,
@@ -198,10 +250,10 @@ export async function promptDialog({ title, value = "", confirmText = "บัน
 //   "always" -> อนุญาตตลอดไป (remembered for this scope)
 //   "cancel" -> ยกเลิก
 // Returns true when the call may proceed.
-export async function approveTool(name, descriptor, { storage } = {}) {
+export async function approveTool(name, descriptor, { storage, args } = {}) {
   const scope = approvalScope(name, descriptor);
   if (isAllowedAlways(scope, storage)) return true;
-  const copy = approvalCopy(name, descriptor);
+  const copy = approvalCopy(name, descriptor, args);
   const lib = swal();
   if (!lib) {
     // Fallback keeps legacy confirm() mocks working (allowed = true).
@@ -211,7 +263,7 @@ export async function approveTool(name, descriptor, { storage } = {}) {
     ...BASE,
     icon: "question",
     iconColor: "#6D28D9",
-    title: copy.title,
+    titleText: copy.title,
     text: copy.text,
     showConfirmButton: true,
     showDenyButton: true,
@@ -236,7 +288,7 @@ export async function infoDialog({
   await lib.fire({
     ...BASE,
     ...(icon ? { icon } : {}),
-    title,
+    titleText: title,
     ...(html ? { html } : { text }),
     showCancelButton: false,
     confirmButtonText: confirmText,

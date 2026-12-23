@@ -55,8 +55,8 @@ val DarkPalette = SydearPalette(
 
 val LightPalette = SydearPalette(
     background = Color(0xFFFFFFFF),
-    surface = Color(0xFFF8F9FA),
-    assistantBubble = Color(0xFFF2F3F5),
+    surface = Color(0xFFF5F3FF),
+    assistantBubble = Color(0xFFF3F0FF),
     userBubble = Color(0xFF111318),
     userText = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF111318),
@@ -70,12 +70,12 @@ val LightPalette = SydearPalette(
     sendEnabledIcon = Color(0xFFFFFFFF),
     sendDisabled = Color(0xFFE5E7EB),
     sendDisabledIcon = Color(0xFF9CA3AF),
-    plusButton = Color(0xFFF2F3F5),
+    plusButton = Color(0xFFF3F0FF),
     hairline = Color(0xFFE5E7EB),
     isDark = false,
 )
 
-val LocalSydearColors = staticCompositionLocalOf { DarkPalette }
+val LocalSydearColors = staticCompositionLocalOf { LightPalette }
 
 val Obsidian: Color @Composable get() = LocalSydearColors.current.background
 val SurfaceDark: Color @Composable get() = LocalSydearColors.current.surface
@@ -89,7 +89,7 @@ val ComposerBorder: Color @Composable get() = LocalSydearColors.current.composer
 val UserBubble: Color @Composable get() = LocalSydearColors.current.userBubble
 
 @Composable
-fun SydearTheme(themeMode: String = "system", content: @Composable () -> Unit) {
+fun SydearTheme(themeMode: String = "light", content: @Composable () -> Unit) {
     val dark = space.sydear.agent.agent.resolveDarkTheme(themeMode, isSystemInDarkTheme())
     val palette = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) {

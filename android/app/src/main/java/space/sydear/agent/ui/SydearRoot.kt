@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -104,6 +105,8 @@ import space.sydear.agent.data.MemoryItem
 import space.sydear.agent.data.NotificationItem
 import space.sydear.agent.device.AndroidDeviceBridge
 import space.sydear.agent.device.DeviceCapability
+import space.sydear.agent.update.AppUpdater
+import space.sydear.agent.update.UpdateInfo
 import java.util.UUID
 
 private enum class Pane { Chat, Settings, Files, Notifications }
@@ -167,6 +170,55 @@ fun SydearRoot(
         } catch (e: Exception) {
             bootError = e.message
         }
+    }
+
+    // Automatic update check on app start (non-blocking, dismissible).
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try {
+            val info = AppUpdater.check(app.store.baseUrl)
+            if (info.isNewer) availableUpdate = info
+        } catch (_: Exception) { /* offline or no update feed: stay silent */ }
+    }
+    availableUpdate?.let { info ->
+        AlertDialog(
+            onDismissRequest = { if (!updateBusy) availableUpdate = null },
+            title = { Text("มีอัปเดตเวอร์ชัน ${info.versionName}") },
+            text = {
+                Text(
+                    (if (info.notes.isNotBlank()) info.notes + "\n\n" else "") +
+                        "กดดาวน์โหลดแล้วระบบจะเปิดหน้าติดตั้งให้ กดยืนยันอีกครั้งเดียว",
+                )
+            },
+            confirmButton = {
+                Button(enabled = !updateBusy, onClick = {
+                    if (!AppUpdater.canInstall(context)) {
+                        AppUpdater.openInstallPermissionSettings(context)
+                    } else {
+                        updateBusy = true
+                        scope.launch {
+                            try {
+                                val apk = AppUpdater.download(context, info)
+                                AppUpdater.launchInstaller(context, apk)
+                                availableUpdate = null
+                            } catch (_: Exception) {
+                                availableUpdate = null
+                            } finally { updateBusy = false }
+                        }
+                    }
+                }) { Text(if (updateBusy) "กำลังดาวน์โหลด…" else "อัปเดตเลย") }
+            },
+            dismissButton = {
+                TextButton(enabled = !updateBusy, onClick = { availableUpdate = null }) { Text("ไว้ก่อน") }
+            },
+        )
+    }
+
+    var onboardingDone by remember { mutableStateOf(app.store.permissionOnboardingDone) }
+    if (!onboardingDone) {
+        PermissionOnboarding(app = app, onDone = { onboardingDone = true })
+        return
     }
 
     if (!signedIn) {
@@ -308,6 +360,19 @@ private fun ChatShell(
         permissionWaiter = null
         pendingCapability = null
     }
+    var pendingImageDataUrl by remember { mutableStateOf<String?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview(),
+    ) { bitmap ->
+        if (bitmap != null) {
+            pendingImageDataUrl = bitmapToDataUrl(bitmap)
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) cameraLauncher.launch(null)
+    }
     val deviceBridge = remember {
         AndroidDeviceBridge(context.applicationContext, app.store, app.api) { capability ->
             if (capability == DeviceCapability.NOTIFICATION_LISTENER) {
@@ -402,7 +467,7 @@ private fun ChatShell(
         }
     }
 
-    fun startTurn(text: String, resume: Boolean) {
+    fun startTurn(text: String, resume: Boolean, imageDataUrl: String? = null) {
         if (busy) return
         busy = true
         cancelled = false
@@ -450,6 +515,7 @@ private fun ChatShell(
                     onAssistantDelta = { streaming = it },
                     onUsage = { usage = it },
                     cancelled = { cancelled },
+                    imageDataUrl = imageDataUrl,
                 )
                 messages.clear()
                 messages.addAll(history)
@@ -612,11 +678,27 @@ private fun ChatShell(
                         onInput = { input = it },
                         assistantName = identity.agentName,
                         onAttach = { pane = Pane.Files },
+                        onCamera = {
+                            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.CAMERA,
+                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) cameraLauncher.launch(null)
+                            else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        },
+                        hasImage = pendingImageDataUrl != null,
+                        onClearImage = { pendingImageDataUrl = null },
                         onSend = {
                             val text = input.trim()
-                            if (text.isNotEmpty()) {
+                            val image = pendingImageDataUrl
+                            if (text.isNotEmpty() || image != null) {
                                 input = ""
-                                startTurn(text, resume = false)
+                                pendingImageDataUrl = null
+                                startTurn(
+                                    text.ifBlank { "ช่วยดูรูปนี้หน่อย" } +
+                                        if (image != null) "\n[แนบรูปภาพจากกล้อง]" else "",
+                                    resume = false,
+                                    imageDataUrl = image,
+                                )
                             }
                         },
                         onStop = { cancelled = true; turnJob?.cancel() },
@@ -766,6 +848,9 @@ private fun ChatPane(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onInput: (String) -> Unit,
     onAttach: () -> Unit,
+    onCamera: () -> Unit = {},
+    hasImage: Boolean = false,
+    onClearImage: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     onResume: () -> Unit,
@@ -868,7 +953,13 @@ private fun ChatPane(
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
         )
-        val canSend = input.trim().isNotEmpty() && !busy
+        if (hasImage) {
+            Row(Modifier.padding(horizontal = 20.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("แนบรูปจากกล้องแล้ว", color = AccentSoft, fontSize = 13.sp)
+                TextButton(onClick = onClearImage) { Text("เอารูปออก") }
+            }
+        }
+        val canSend = (input.trim().isNotEmpty() || hasImage) && !busy
         Row(
             Modifier
                 .fillMaxWidth()
@@ -887,6 +978,12 @@ private fun ChatPane(
                 modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.plusButton),
             ) {
                 Icon(Icons.Default.Add, contentDescription = "แนบไฟล์", tint = colors.textPrimary)
+            }
+            IconButton(
+                onClick = onCamera,
+                modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.plusButton),
+            ) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = "ถ่ายรูปแนบ", tint = colors.textPrimary)
             }
             BasicTextField(
                 value = input,
@@ -1061,4 +1158,17 @@ private fun NotificationsPane(
             }
         }
     }
+}
+
+
+private fun bitmapToDataUrl(bitmap: android.graphics.Bitmap): String {
+    var quality = 80
+    var bytes: ByteArray
+    do {
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+        bytes = out.toByteArray()
+        quality -= 15
+    } while (bytes.size > 160_000 && quality >= 20)
+    return "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
 }

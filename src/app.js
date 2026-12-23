@@ -249,6 +249,11 @@ function renderMemberBadge(text, who) {
   badge.replaceChildren(avatar, label);
   const whoEl = $("settingsWho");
   if (whoEl) whoEl.textContent = String(who || "สมาชิก SYDEAR");
+  fetch("/app/update.json").then(r => r.ok ? r.json() : null).then(info => {
+    const note = $("appVersionNote");
+    if (note && info) note.textContent = "เวอร์ชันล่าสุด " + info.versionName + " (รุ่น " + info.versionCode + ")";
+    else if (note) note.textContent = "ยังไม่มีไฟล์ให้ดาวน์โหลด";
+  }).catch(() => {});
   const creditEl = $("welcomeCredit");
   if (creditEl && coreBoot.creditBalance != null)
     creditEl.textContent = "เครดิต " + Number(coreBoot.creditBalance).toLocaleString("th-TH");
@@ -594,6 +599,16 @@ function addAssistantFooter(el, metaText) {
   el.append(row);
 }
 
+// Tools that send data out or change persistent identity always need an
+// explicit approval, even though they are registered as local/read-only.
+// This breaks the prompt-injection chain read -> publish/fetch.
+const ALWAYS_APPROVE_TOOLS = new Set([
+  "artifact_publish", "web_fetch", "compute_screenshot", "identity_update",
+]);
+function needsApproval(name, descriptor) {
+  return ALWAYS_APPROVE_TOOLS.has(name);
+}
+
 function formatUsageFooter(modelName, usage) {
   if (!usage || !Number.isFinite(usage.totalTokens) || usage.totalTokens <= 0) return modelName;
   const prefix = usage.estimated ? "~" : "";
@@ -601,7 +616,9 @@ function formatUsageFooter(modelName, usage) {
   const prompt = Number(usage.promptTokens || 0).toLocaleString("en-US");
   const comp = Number(usage.completionTokens || 0).toLocaleString("en-US");
   const roundsPart = usage.rounds > 1 ? ` • ${usage.rounds} รอบ` : "";
-  return `${modelName} • ${prefix}${total} tokens (เข้า ${prompt} / ออก ${comp})${roundsPart}`;
+  const creditPart = coreBoot.creditBalance != null
+    ? ` • เครดิตคงเหลือ ${Number(coreBoot.creditBalance).toLocaleString("th-TH")}` : "";
+  return `${modelName} • ${prefix}${total} tokens (เข้า ${prompt} / ออก ${comp})${roundsPart}${creditPart}`;
 }
 
 function addCreditTopupLink(bubble, { onResume = null } = {}) {
@@ -1486,13 +1503,12 @@ $("composer").onsubmit = async e => {
             return result;
           },
           approve: async (name, args, descriptor) => {
-            if (descriptor?.kind === "local") return true;
-            if (descriptor?.kind === "compute" || descriptor?.kind === "self") {
-              if (descriptor.readOnly) return true;
-              const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+            if (needsApproval(name, descriptor)) {
+              const ok = await approveTool(name, descriptor, { args }); renderToolPermissions(); return ok;
             }
-            if (!descriptor?.endpoint) return false;
-            const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+            if (descriptor?.kind === "local" || descriptor?.readOnly) return true;
+            if (!descriptor?.endpoint && descriptor?.kind !== "compute" && descriptor?.kind !== "self") return false;
+            const ok = await approveTool(name, descriptor, { args }); renderToolPermissions(); return ok;
           },
           onStatus: status => {
             if (bubble && !bubble.rawText && status?.text) {
@@ -1675,10 +1691,12 @@ $("composer").onsubmit = async e => {
                 else renderAssistant(resumeBubble, answer);
                 return res;
               },
-              approve: async (name, _args, descriptor) => {
-                if (descriptor?.kind === "local") return true;
-                if (descriptor?.readOnly) return true;
-                const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+              approve: async (name, args, descriptor) => {
+                if (needsApproval(name, descriptor)) {
+                  const ok = await approveTool(name, descriptor, { args }); renderToolPermissions(); return ok;
+                }
+                if (descriptor?.kind === "local" || descriptor?.readOnly) return true;
+                const ok = await approveTool(name, descriptor, { args }); renderToolPermissions(); return ok;
               },
             });
             if (resumeBubble && resumeBubble.rawText) {

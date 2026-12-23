@@ -4,6 +4,7 @@
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { readFileSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { isWebPath } from "../scripts/serve-web.mjs";
@@ -81,7 +82,22 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
+
+const PAGE_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: data:",
+  "connect-src 'self' https: wss:",
+  "worker-src 'self' blob:",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self' https://portal.sydear.space https://sydear.space",
+].join("; ");
 
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -600,6 +616,73 @@ export async function createCoreRuntime({
     return authenticateCookie(req);
   }
 
+  // Android in-app update feed. Files live outside the repo (default
+  // /var/lib/sydear-agent/app) so git pull never clobbers the published APK.
+  async function serveAppDownloadPage(req, res) {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+      return res.end("Method Not Allowed");
+    }
+    const appDir = process.env.SYDEAR_APP_DIR || "/var/lib/sydear-agent/app";
+    let info = null;
+    try { info = JSON.parse((await readFile(join(appDir, "update.json"))).toString("utf8")); } catch {}
+    const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const version = info ? `เวอร์ชัน ${esc(info.versionName)} (รุ่น ${esc(info.versionCode)})` : "ยังไม่มีไฟล์ให้ดาวน์โหลด";
+    const notes = info?.notes ? `<p>${esc(info.notes)}</p>` : "";
+    const button = info
+      ? `<a class="btn" href="/app/sydear-agent.apk">ดาวน์โหลดแอป Android</a>`
+      : "";
+    const html = `<!doctype html><html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ดาวน์โหลด SYDEAR Agent</title>
+<style>body{font-family:system-ui,sans-serif;background:#F7F6FB;color:#18181B;margin:0;display:grid;place-items:center;min-height:100dvh}
+.card{background:#fff;border:1px solid #EAE7F5;border-radius:24px;padding:32px;max-width:420px;margin:20px;text-align:center;box-shadow:0 14px 36px rgba(109,40,217,.10)}
+h1{font-size:22px;margin:0 0 8px}.ver{color:#6D28D9;font-weight:700}p{color:#6B7280}
+.btn{display:inline-block;background:linear-gradient(135deg,#7C3AED,#6D28D9);color:#fff;text-decoration:none;
+padding:14px 28px;border-radius:14px;font-weight:700;margin-top:12px}</style></head>
+<body><main class="card"><h1>SYDEAR Agent สำหรับ Android</h1>
+<div class="ver">${version}</div>${notes}${button}
+<p>ติดตั้งแล้วอัปเดตรุ่นต่อไปได้จากในแอปโดยตรง ไม่ต้องลบแอปเก่า</p>
+<p><a href="/">กลับไปหน้าเว็บ SYDEAR Agent</a></p></main></body></html>`;
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...SECURITY_HEADERS,
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+    });
+    return res.end(req.method === "HEAD" ? undefined : html);
+  }
+
+  async function serveAppUpdate(req, res, pathname) {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+      return res.end("Method Not Allowed");
+    }
+    const appDir = process.env.SYDEAR_APP_DIR || "/var/lib/sydear-agent/app";
+    try {
+      if (pathname === "/app/update.json") {
+        const body = await readFile(join(appDir, "update.json"));
+        JSON.parse(body.toString("utf8")); // never serve a broken feed
+        res.writeHead(200, { ...JSON_HEADERS, "Content-Length": String(body.length) });
+        return res.end(req.method === "HEAD" ? undefined : body);
+      }
+      const apkPath = join(appDir, "sydear-agent.apk");
+      const size = statSync(apkPath).size;
+      res.writeHead(200, {
+        "Content-Type": "application/vnd.android.package-archive",
+        "Content-Length": String(size),
+        "Content-Disposition": 'attachment; filename="sydear-agent.apk"',
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      });
+      if (req.method === "HEAD") return res.end();
+      return createReadStream(apkPath).pipe(res);
+    } catch {
+      res.writeHead(404, { ...JSON_HEADERS });
+      return res.end(req.method === "HEAD" ? undefined : JSON.stringify({ error: "ยังไม่มีไฟล์อัปเดต" }));
+    }
+  }
+
   async function serveStatic(req, res, pathname) {
     if ((req.method !== "GET" && req.method !== "HEAD") || !isWebPath(pathname)) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -613,6 +696,7 @@ export async function createCoreRuntime({
         "Content-Type": TYPES[extname(rel)] || "application/octet-stream",
         ...NO_CACHE_HEADERS,
         ...SECURITY_HEADERS,
+        ...(rel === "index.html" ? { "Content-Security-Policy": PAGE_CSP } : {}),
       });
       res.end(req.method === "HEAD" ? undefined : body);
     } catch {
@@ -1599,6 +1683,12 @@ export async function createCoreRuntime({
       if (url.pathname === "/p" || url.pathname.startsWith("/p/")) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS, "Cache-Control": "no-store" });
         return res.end("Not Found");
+      }
+      if (url.pathname === "/app" || url.pathname === "/app/download") {
+        return await serveAppDownloadPage(req, res);
+      }
+      if (url.pathname === "/app/update.json" || url.pathname === "/app/sydear-agent.apk") {
+        return await serveAppUpdate(req, res, url.pathname);
       }
       if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
       if (url.pathname === "/mobile/authorize" || url.pathname === "/mobile/login") {

@@ -59,6 +59,7 @@ export function normalizeJobInput(input = {}) {
 export function createJobRunner({
   store,
   runPrompt,
+  onNotification = null,
   now = () => Date.now(),
   timeoutMs = DEFAULT_JOB_TIMEOUT_MS,
   log = console,
@@ -69,6 +70,25 @@ export function createJobRunner({
   let stopped = false;
 
   const keyOf = (uid, id) => uid + ":" + id;
+
+
+  function notifyJob(uid, job, { isError, bodyText, finishedAt }) {
+    if (typeof store.createNotification !== "function") return;
+    try {
+      const title = (isError ? "งานเบื้องหลังล้มเหลว: " : "งานเบื้องหลังเสร็จสิ้น: ") + String(job?.title || "");
+      const body = String(bodyText || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      const notif = store.createNotification(uid, {
+        category: "job",
+        title,
+        body,
+        refId: job?.id || null,
+        createdAt: finishedAt,
+      });
+      onNotification?.(uid, notif);
+    } catch (err) {
+      log.error?.("job notification error: " + (err?.message || err));
+    }
+  }
 
   async function execute(uid, job, controller) {
     // Yield once so POST /api/jobs can answer 202 before any work starts.
@@ -121,15 +141,19 @@ export function createJobRunner({
         createdAt: existing?.createdAt || startedAt,
         updatedAt: finishedAt,
       });
+      notifyJob(uid, job, { isError: false, bodyText: text, finishedAt });
     } catch (err) {
       if (controller.signal.aborted && !timedOut) return; // user cancel / shutdown
       if (stopped) return;
       try {
-        store.finishJob(uid, job.id, {
+        const finishedAt = now();
+        const errMsg = redactSecrets(err?.message || "งานเบื้องหลังทำงานผิดพลาด", extras).slice(0, JOB_ERROR_MAX_CHARS);
+        const failed = store.finishJob(uid, job.id, {
           status: "error",
-          errorText: redactSecrets(err?.message || "งานเบื้องหลังทำงานผิดพลาด", extras).slice(0, JOB_ERROR_MAX_CHARS),
-          finishedAt: now(),
+          errorText: errMsg,
+          finishedAt,
         });
+        if (failed) notifyJob(uid, job, { isError: true, bodyText: errMsg, finishedAt });
       } catch (storeErr) {
         log.error?.("job finish error: " + (storeErr?.message || storeErr));
       }

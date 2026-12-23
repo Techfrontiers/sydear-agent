@@ -25,6 +25,10 @@ const TOOL_STATUS_LABELS = {
   connector_draft: "กำลังสร้างฉบับร่างการเชื่อมต่อ…",
   local_clock: "กำลังตรวจสอบเวลาปัจจุบัน…",
   get_location: "กำลังขอตำแหน่งปัจจุบัน…",
+  file_list: "กำลังดูรายการไฟล์…",
+  file_read: "กำลังอ่านไฟล์…",
+  file_write: "กำลังสร้างไฟล์…",
+  file_delete: "กำลังลบไฟล์…",
 };
 
 export function toolStatusLabel(name) {

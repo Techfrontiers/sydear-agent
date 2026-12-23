@@ -202,8 +202,8 @@ export function sanitizeMedia(media) {
 export function stripUiFields(messages) {
   if (!Array.isArray(messages)) return messages;
   return messages.map(m => {
-    if (!m || typeof m !== "object" || (!("media" in m) && !("toolName" in m))) return m;
-    const { media, toolName, ...rest } = m;
+    if (!m || typeof m !== "object" || (!("media" in m) && !("toolName" in m) && !("files" in m))) return m;
+    const { media, toolName, files, ...rest } = m;
     return rest;
   });
 }

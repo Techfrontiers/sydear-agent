@@ -36,6 +36,11 @@ import {
   MAX_VAULT_ITEMS_PER_USER, VAULT_LABEL_MAX_CHARS, computeVaultHint,
   isValidVaultKind, normalizeVaultPayload,
 } from "./vault.js";
+import {
+  MAX_FILE_BYTES, MAX_USER_FILES_BYTES, inferMimeType, sanitizeFileName,
+} from "./file-tools.js";
+
+export const MAX_NOTIFICATIONS_PER_USER = 200;
 
 const SECRET_FIELDS = ["sydearApiKey", "instaboxApiKey", "telegramBotToken"];
 
@@ -497,7 +502,34 @@ export function createCoreStore({
       PRIMARY KEY (user_id, id)
     );
     CREATE INDEX IF NOT EXISTS idx_user_drafts_user_created
-      ON user_drafts(user_id, created_at DESC);`);
+      ON user_drafts(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS user_files (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      is_binary INTEGER NOT NULL DEFAULT 0,
+      content BLOB NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_user_files_user_name
+      ON user_files(user_id, name);
+    CREATE INDEX IF NOT EXISTS idx_user_files_user_updated
+      ON user_files(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS user_notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      ref_id TEXT,
+      read_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
+      ON user_notifications(user_id, created_at DESC);`);
 
   const selectStmt = db.prepare("SELECT * FROM user_settings WHERE user_id = ?");
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
@@ -530,6 +562,85 @@ export function createCoreStore({
   const listTelegramStmt = db.prepare(
     "SELECT user_id FROM user_settings WHERE telegram_enabled = 1",
   );
+
+
+  // File Workspace statements (strictly scoped by user_id)
+  const listFilesStmt = db.prepare(`SELECT id, user_id, name, mime_type, size_bytes, is_binary, created_at, updated_at
+    FROM user_files WHERE user_id = ? ORDER BY updated_at DESC, name ASC`);
+  const getFileByIdStmt = db.prepare(
+    "SELECT * FROM user_files WHERE user_id = ? AND id = ?",
+  );
+  const getFileByNameStmt = db.prepare(
+    "SELECT id, size_bytes, created_at FROM user_files WHERE user_id = ? AND name = ?",
+  );
+  const sumUserFileBytesStmt = db.prepare(
+    "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM user_files WHERE user_id = ?",
+  );
+  const upsertFileStmt = db.prepare(`INSERT INTO user_files (
+      id, user_id, name, mime_type, size_bytes, is_binary, content, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, name) DO UPDATE SET
+      mime_type = excluded.mime_type,
+      size_bytes = excluded.size_bytes,
+      is_binary = excluded.is_binary,
+      content = excluded.content,
+      updated_at = excluded.updated_at`);
+  const deleteFileStmt = db.prepare(
+    "DELETE FROM user_files WHERE user_id = ? AND id = ?",
+  );
+
+  function rowToFileMeta(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      mime_type: row.mime_type,
+      size_bytes: Number(row.size_bytes) || 0,
+      is_binary: Boolean(row.is_binary),
+      created_at: Number(row.created_at) || 0,
+      updated_at: Number(row.updated_at) || 0,
+      download_url: "/api/files/" + encodeURIComponent(row.id) + "/download",
+    };
+  }
+
+  // Notification statements (strictly scoped by user_id)
+  const insertNotifStmt = db.prepare(`INSERT INTO user_notifications (
+      id, user_id, category, title, body, ref_id, read_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`);
+  const listNotifsAllStmt = db.prepare(`SELECT * FROM user_notifications
+    WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`);
+  const listNotifsUnreadStmt = db.prepare(`SELECT * FROM user_notifications
+    WHERE user_id = ? AND read_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT ?`);
+  const countUnreadNotifsStmt = db.prepare(
+    "SELECT COUNT(*) AS c FROM user_notifications WHERE user_id = ? AND read_at IS NULL",
+  );
+  const markOneNotifReadStmt = db.prepare(
+    "UPDATE user_notifications SET read_at = ? WHERE user_id = ? AND id = ? AND read_at IS NULL",
+  );
+  const markAllNotifsReadStmt = db.prepare(
+    "UPDATE user_notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+  );
+  const deleteNotifStmt = db.prepare(
+    "DELETE FROM user_notifications WHERE user_id = ? AND id = ?",
+  );
+  const pruneNotifsStmt = db.prepare(`DELETE FROM user_notifications
+    WHERE user_id = ? AND id NOT IN (
+      SELECT id FROM user_notifications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+    )`);
+
+  function rowToNotification(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      user_id: row.user_id,
+      category: row.category,
+      title: row.title,
+      body: row.body || "",
+      ref_id: row.ref_id || null,
+      read_at: row.read_at == null ? null : Number(row.read_at),
+      created_at: Number(row.created_at) || 0,
+    };
+  }
 
   // Session statements (strictly scoped by user_id)
   const listSessionsStmt = db.prepare(
@@ -1585,6 +1696,122 @@ export function createCoreStore({
       }
       finishDraftStmt.run("discarded", "", "", Date.now(), uid, did);
       return { draft: rowToDraft(getDraftStmt.get(uid, did)) };
+    },
+
+
+    // ---------- Per-User File Workspace ----------
+    listFiles(userId) {
+      return listFilesStmt.all(asUserId(userId)).map(rowToFileMeta);
+    },
+    saveFile(userId, input = {}) {
+      const uid = asUserId(userId);
+      const name = sanitizeFileName(input?.name);
+      const isBase64 = input?.encoding === "base64" || input?.base64 === true;
+      let buf;
+      if (Buffer.isBuffer(input?.content)) {
+        buf = input.content;
+      } else if (isBase64) {
+        buf = Buffer.from(String(input?.content ?? ""), "base64");
+      } else {
+        buf = Buffer.from(String(input?.content ?? ""), "utf8");
+      }
+      if (buf.length > MAX_FILE_BYTES) {
+        throw httpError(413, "ไฟล์มีขนาดเกิน 2 MB ไม่สามารถบันทึกได้");
+      }
+      const existing = getFileByNameStmt.get(uid, name);
+      const existingBytes = Number(existing?.size_bytes || 0);
+      const totalBytes = Number(sumUserFileBytesStmt.get(uid)?.total || 0);
+      if (totalBytes - existingBytes + buf.length > MAX_USER_FILES_BYTES) {
+        throw httpError(413, "พื้นที่เก็บไฟล์ของท่านเต็มขีดจำกัด 25 MB แล้ว กรุณาลบไฟล์เก่าก่อน");
+      }
+      const mimeType = inferMimeType(name, input?.mime_type ?? input?.mimeType);
+      const now = Date.now();
+      const id = existing?.id || randomUUID();
+      const createdAt = existing?.created_at || now;
+      const isBinary = isBase64 || Buffer.isBuffer(input?.content) ? 1 : 0;
+      upsertFileStmt.run(id, uid, name, mimeType, buf.length, isBinary, buf, createdAt, now);
+      return rowToFileMeta(getFileByIdStmt.get(uid, id));
+    },
+    getFile(userId, fileId) {
+      const uid = asUserId(userId);
+      const fid = asRecordId(fileId, "file");
+      const row = getFileByIdStmt.get(uid, fid);
+      if (!row) return null;
+      const meta = rowToFileMeta(row);
+      const buf = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content || "");
+      const isBin = Boolean(row.is_binary);
+      return {
+        ...meta,
+        base64: isBin,
+        content: isBin ? buf.toString("base64") : buf.toString("utf8"),
+      };
+    },
+    getFileRaw(userId, fileId) {
+      const uid = asUserId(userId);
+      const fid = asRecordId(fileId, "file");
+      const row = getFileByIdStmt.get(uid, fid);
+      if (!row) return null;
+      const buf = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content || "");
+      return { ...rowToFileMeta(row), buffer: buf };
+    },
+    deleteFile(userId, fileId) {
+      const uid = asUserId(userId);
+      const fid = asRecordId(fileId, "file");
+      const info = deleteFileStmt.run(uid, fid);
+      return { deleted: info.changes > 0 };
+    },
+
+    // ---------- Per-User Notifications ----------
+    createNotification(userId, { category = "system", title, body = "", refId = null, createdAt = Date.now() } = {}) {
+      const uid = asUserId(userId);
+      const cleanTitle = String(title || "การแจ้งเตือน").replace(/\s+/g, " ").trim().slice(0, 140);
+      const cleanBody = String(body || "").replace(/\r\n?/g, "\n").trim().slice(0, 500);
+      const cleanCat = String(category || "system").trim().slice(0, 40) || "system";
+      const id = randomUUID();
+      const ts = Number.isFinite(Number(createdAt)) ? Number(createdAt) : Date.now();
+      insertNotifStmt.run(id, uid, cleanCat, cleanTitle, cleanBody, refId ? String(refId) : null, ts);
+      pruneNotifsStmt.run(uid, uid, MAX_NOTIFICATIONS_PER_USER);
+      return {
+        id,
+        user_id: uid,
+        category: cleanCat,
+        title: cleanTitle,
+        body: cleanBody,
+        ref_id: refId ? String(refId) : null,
+        read_at: null,
+        created_at: ts,
+      };
+    },
+    countUnreadNotifications(userId) {
+      return Number(countUnreadNotifsStmt.get(asUserId(userId))?.c || 0);
+    },
+    listNotifications(userId, { unreadOnly = false, limit = 50 } = {}) {
+      const uid = asUserId(userId);
+      const lim = Math.min(MAX_NOTIFICATIONS_PER_USER, Math.max(1, Math.floor(Number(limit) || 50)));
+      const rows = unreadOnly ? listNotifsUnreadStmt.all(uid, lim) : listNotifsAllStmt.all(uid, lim);
+      return {
+        notifications: rows.map(rowToNotification),
+        unread_count: Number(countUnreadNotifsStmt.get(uid)?.c || 0),
+      };
+    },
+    markNotificationsRead(userId, { id = null, all = false, now = Date.now() } = {}) {
+      const uid = asUserId(userId);
+      const ts = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+      if (all) {
+        markAllNotifsReadStmt.run(ts, uid);
+      } else if (id) {
+        markOneNotifReadStmt.run(ts, uid, asRecordId(id, "notification"));
+      }
+      return { ok: true, unread_count: Number(countUnreadNotifsStmt.get(uid)?.c || 0) };
+    },
+    deleteNotification(userId, notifId) {
+      const uid = asUserId(userId);
+      const nid = asRecordId(notifId, "notification");
+      const info = deleteNotifStmt.run(uid, nid);
+      return {
+        deleted: info.changes > 0,
+        unread_count: Number(countUnreadNotifsStmt.get(uid)?.c || 0),
+      };
     },
 
     close() {

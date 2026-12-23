@@ -14,6 +14,7 @@ import { redactSecrets } from "./secrets.js";
 import { classifyCreditError, errorBodyText } from "./credit-errors.js";
 import { boundTimeout } from "./timeouts.js";
 import { createCoreStore, loadMasterKey } from "./core-store.js";
+import { contentDispositionAttachment } from "./file-tools.js";
 import { extractIssuedKey, gatewayEndpoint, streamInternalChat } from "./core-chat.js";
 import { createTelegramManager } from "./telegram-manager.js";
 import { createRoutineScheduler } from "./routines.js";
@@ -22,7 +23,7 @@ import { createConnectorService } from "./connectors.js";
 import { fetchPublicWebPage, searchPublicWeb } from "./web-tools.js";
 import { createReverseGeocoder, parseCoordinate } from "./geocode.js";
 import {
-  CONSOLE_URL, SPU_RATE_NOTE, approxThb, bangkokIso, identitySystemPrompt,
+  AGENT_PLATFORM_URL, CONSOLE_URL, SPU_RATE_NOTE, approxThb, bangkokIso, identitySystemPrompt,
 } from "./identity.js";
 
 const TYPES = {
@@ -112,6 +113,7 @@ async function readBody(req, limit = 1_000_000) {
 // Chat requests may carry compressed image attachments (base64), so the chat
 // proxy accepts up to 8 MB (nginx in front allows 10 MB).
 export const CHAT_BODY_LIMIT = 8_000_000;
+export const FILE_BODY_LIMIT = 4_000_000;
 
 async function readJson(req, limit) {
   const raw = await readBody(req, limit);
@@ -213,6 +215,33 @@ export async function createCoreRuntime({
     masterKey,
   });
 
+
+  // Per-user SSE notification streams (in-memory hub, cleaned up on close).
+  const notificationStreams = new Map(); // userId -> Set<{ res, timer }>
+  function emitNotification(userId, notification) {
+    const subs = notificationStreams.get(String(userId));
+    if (!subs || !subs.size) return;
+    const payload = `event: notification\ndata: ${JSON.stringify(notification)}\n\n`;
+    for (const sub of [...subs]) {
+      try {
+        sub.res.write(payload);
+      } catch {
+        clearInterval(sub.timer);
+        subs.delete(sub);
+      }
+    }
+    if (!subs.size) notificationStreams.delete(String(userId));
+  }
+  function closeNotificationStreams() {
+    for (const subs of notificationStreams.values()) {
+      for (const sub of subs) {
+        clearInterval(sub.timer);
+        try { sub.res.end(); } catch { /* ignore */ }
+      }
+    }
+    notificationStreams.clear();
+  }
+
   const telegram = createTelegramManager({
     request: telegramRequest,
     getIdentity: userId => store.getIdentity(userId),
@@ -232,6 +261,13 @@ export async function createCoreRuntime({
       deleteSkill: id => store.deleteSkill(userId, id),
       listJobs: () => store.listJobs(userId),
       startJob: payload => jobs.start(userId, payload),
+    }),
+    getFileTools: userId => ({
+      listFiles: () => store.listFiles(userId),
+      readFile: id => store.getFile(userId, id),
+      writeFile: payload => store.saveFile(userId, payload),
+      deleteFile: id => store.deleteFile(userId, id),
+      downloadBaseUrl: AGENT_PLATFORM_URL,
     }),
     fetchImpl,
     instaboxBaseUrl,
@@ -316,6 +352,7 @@ export async function createCoreRuntime({
     store,
     runPrompt: routineRunPrompt || defaultRoutineRunPrompt,
     deliverTelegram: routineDeliverTelegram || defaultRoutineDeliverTelegram,
+    onNotification: emitNotification,
     now: routineNow,
     intervalMs: routineIntervalMs,
     log,
@@ -364,6 +401,7 @@ export async function createCoreRuntime({
   const jobs = createJobRunner({
     store,
     runPrompt: jobRunPrompt || defaultJobRunPrompt,
+    onNotification: emitNotification,
     now: jobNow,
     timeoutMs: jobTimeoutMs,
     log,
@@ -1034,6 +1072,103 @@ export async function createCoreRuntime({
         return sendJson(res, 200, { draft });
       }
 
+
+      // ---------- Per-User File Workspace ----------
+      if (path === "/api/files" && method === "GET") {
+        return sendJson(res, 200, { files: store.listFiles(userId) });
+      }
+      if (path === "/api/files" && method === "POST") {
+        const body = await readJson(req, FILE_BODY_LIMIT);
+        const file = store.saveFile(userId, body);
+        return sendJson(res, 201, { file, ...file });
+      }
+      const fileDownloadMatch = path.match(/^\/api\/files\/([^/]+)\/download$/);
+      if (fileDownloadMatch) {
+        if (method !== "GET" && method !== "HEAD") return sendJson(res, 405, { error: "method_not_allowed" });
+        let fileId;
+        try { fileId = decodeURIComponent(fileDownloadMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสไฟล์ไม่ถูกต้อง" }); }
+        const file = store.getFileRaw(userId, fileId);
+        if (!file) return sendJson(res, 404, { error: "not_found" });
+        res.writeHead(200, {
+          "Content-Type": file.mime_type,
+          "Content-Disposition": contentDispositionAttachment(file.name),
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+          "Content-Length": String(file.buffer.length),
+        });
+        return res.end(method === "HEAD" ? undefined : file.buffer);
+      }
+      const fileMatch = path.match(/^\/api\/files\/([^/]+)$/);
+      if (fileMatch) {
+        let fileId;
+        try { fileId = decodeURIComponent(fileMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสไฟล์ไม่ถูกต้อง" }); }
+        if (method === "GET") {
+          const file = store.getFile(userId, fileId);
+          if (!file) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { file });
+        }
+        if (method === "DELETE") {
+          const result = store.deleteFile(userId, fileId);
+          if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+          return sendJson(res, 200, { ok: true, deleted: true });
+        }
+        return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
+      // ---------- Per-User Notifications + SSE Stream ----------
+      if (path === "/api/notifications" && method === "GET") {
+        const unreadOnly = url.searchParams.get("unread_only") === "1" || url.searchParams.get("unread_only") === "true";
+        const limit = url.searchParams.get("limit");
+        return sendJson(res, 200, store.listNotifications(userId, { unreadOnly, limit }));
+      }
+      if (path === "/api/notifications/read" && method === "POST") {
+        const body = await readJson(req);
+        return sendJson(res, 200, store.markNotificationsRead(userId, {
+          id: body?.id || null,
+          all: Boolean(body?.all),
+        }));
+      }
+      if (path === "/api/notifications/stream" && method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Connection": "keep-alive",
+          "X-Content-Type-Options": "nosniff",
+          "X-Accel-Buffering": "no",
+        });
+        const unread_count = store.countUnreadNotifications(userId);
+        res.write(`event: ready\ndata: ${JSON.stringify({ unread_count })}\n\n`);
+        const timer = setInterval(() => {
+          try { res.write(": ping\n\n"); } catch { cleanup(); }
+        }, 25_000);
+        timer.unref?.();
+        const sub = { res, timer };
+        const uid = String(userId);
+        let subs = notificationStreams.get(uid);
+        if (!subs) { subs = new Set(); notificationStreams.set(uid, subs); }
+        subs.add(sub);
+        const cleanup = () => {
+          clearInterval(timer);
+          subs.delete(sub);
+          if (!subs.size) notificationStreams.delete(uid);
+        };
+        req.on("close", cleanup);
+        res.on("close", cleanup);
+        return;
+      }
+      const notifMatch = path.match(/^\/api\/notifications\/([^/]+)$/);
+      if (notifMatch) {
+        if (method !== "DELETE") return sendJson(res, 405, { error: "method_not_allowed" });
+        let notifId;
+        try { notifId = decodeURIComponent(notifMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสการแจ้งเตือนไม่ถูกต้อง" }); }
+        const result = store.deleteNotification(userId, notifId);
+        if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+        return sendJson(res, 200, { ok: true, unread_count: result.unread_count });
+      }
+
       return sendJson(res, 404, { error: "not_found" });
     } catch (err) {
       const status = err.status || 500;
@@ -1060,6 +1195,7 @@ export async function createCoreRuntime({
   if (startRoutines) routines.start();
 
   async function close() {
+    closeNotificationStreams();
     routines.stop();
     await jobs.shutdown();
     await telegram.stopAll();
@@ -1076,6 +1212,7 @@ export async function createCoreRuntime({
     routines,
     jobs,
     connectors,
+    emitNotification,
     authMode,
     loginUrl,
     buildVersion,

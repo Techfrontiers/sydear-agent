@@ -13,6 +13,7 @@ import {
 import "../src/compute-instabox.js";
 import { normalizeAgentName, telegramSystemPrompt } from "../src/identity.js";
 import { registerSelfManagementTools } from "../src/self-tools.js";
+import { registerFileTools } from "../src/file-tools.js";
 
 export function createBot(env, request = fetch, chat = streamChat, store = null, options = {}) {
   const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner,
@@ -43,6 +44,7 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
   registerClock(registry);
   registerComputeTools(registry, compute, { timeoutMs: timeouts.toolMs });
   if (options.selfTools) registerSelfManagementTools(registry, options.selfTools);
+  if (options.fileTools) registerFileTools(registry, options.fileTools);
   const history = [];
   let offset = 0;
   // Opt-in persistence: SYDEAR_PERSIST_HISTORY=1 with an injected store

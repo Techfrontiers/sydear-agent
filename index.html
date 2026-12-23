@@ -351,6 +351,60 @@
   .draft-actions .confirm-send{background:#B45309;color:#fff;border-color:#B45309;font-weight:700;font-size:13.5px;padding:8px 14px}
   .draft-result{font-size:12.5px;color:#047857;word-break:break-word}
   .draft-error{font-size:12.5px;color:#B91C1C;word-break:break-word}
+
+  /* ---------- Notifications Bell & Popover ---------- */
+  .notif-btn{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;padding:0;border-radius:999px}
+  .notif-btn svg{width:18px;height:18px}
+  .notif-badge{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;
+    background:#DC2626;color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;
+    box-shadow:0 2px 6px rgba(220,38,38,.35);line-height:1}
+  .notif-badge[hidden]{display:none}
+  .notif-panel{position:fixed;top:62px;right:16px;z-index:55;width:min(380px,calc(100vw - 24px));max-height:min(72vh,520px);
+    display:flex;flex-direction:column;background:#fff;border:1px solid var(--border);border-radius:18px;
+    box-shadow:0 20px 50px rgba(31,27,46,.18);overflow:hidden}
+  .notif-panel[hidden]{display:none}
+  .notif-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--hairline);background:var(--surface-soft)}
+  .notif-head h3{margin:0;font-size:15px;font-weight:700;color:var(--text)}
+  .notif-head-actions{display:flex;align-items:center;gap:6px}
+  .notif-head-actions button{font-size:12px;padding:5px 10px;border-radius:999px}
+  .notif-browser-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 14px;
+    border-bottom:1px solid var(--hairline);background:#FAF8FF;font-size:12.5px;color:var(--muted)}
+  .notif-browser-bar button{font-size:12px;padding:5px 10px;border-radius:999px;white-space:nowrap}
+  .notif-list{overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
+  .notif-empty{padding:24px 12px;text-align:center;font-size:13px;color:var(--muted)}
+  .notif-item{display:flex;align-items:flex-start;gap:10px;padding:10px 11px;border-radius:12px;border:1px solid var(--hairline);
+    background:#fff;cursor:pointer;transition:background .15s}
+  .notif-item:hover{background:var(--surface-soft)}
+  .notif-item.unread{background:#F5F3FF;border-color:#DDD6FE}
+  .notif-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);margin-top:6px;flex:none}
+  .notif-item:not(.unread) .notif-dot{background:transparent}
+  .notif-body{min-width:0;flex:1}
+  .notif-title{font-size:13px;font-weight:600;color:var(--text);line-height:1.35;word-break:break-word}
+  .notif-preview{font-size:12px;color:var(--muted);margin-top:2px;line-height:1.4;word-break:break-word;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .notif-time{font-size:11px;color:var(--muted);margin-top:4px}
+  .notif-del{flex:none;background:transparent;border:0;color:var(--muted);padding:4px 6px;border-radius:8px;font-size:12px;cursor:pointer;box-shadow:none}
+  .notif-del:hover{background:rgba(220,38,38,.08);color:#DC2626}
+
+  /* ---------- File Workspace & Chat Download Chips ---------- */
+  .file-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;
+    border:1px solid var(--hairline);background:#fff}
+  .file-item-meta{min-width:0;flex:1}
+  .file-item-name{font-size:13.5px;font-weight:600;color:var(--text);word-break:break-all}
+  .file-item-sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .file-item-actions{display:flex;align-items:center;gap:6px;flex:none}
+  .file-dl-link{display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:999px;font-size:12.5px;font-weight:600;
+    background:var(--surface-soft);color:var(--accent-2);border:1px solid var(--hairline);text-decoration:none}
+  .file-dl-link:hover{background:var(--lavender)}
+  .msg-download-files{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid var(--hairline)}
+  .msg-download-chip{display:inline-flex;align-items:center;gap:8px;padding:7px 11px;border-radius:12px;
+    background:#FAF8FF;border:1px solid #DDD6FE;font-size:12.5px;color:var(--text);max-width:100%}
+  .msg-download-chip .chip-fname{font-weight:600;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .msg-download-chip .chip-fsize{color:var(--muted);font-size:11.5px;white-space:nowrap}
+  .msg-download-chip a{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;background:var(--accent);color:#fff;
+    font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap}
+  .msg-download-chip a:hover{opacity:.9}
+
   body.core-mode .static-only{display:none}
   body.core-unauth #composer, body.core-unauth #settings{opacity:.55;pointer-events:none}
 
@@ -494,6 +548,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v13H7l-3 3z"/></svg>
         <span class="lbl">ฉบับร่าง</span><span class="jobs-count amber" id="draftsBadgeCount">0</span>
       </button>
+      <button class="ghost core-only notif-btn" id="notifBtn" type="button" aria-label="การแจ้งเตือน" aria-haspopup="dialog" aria-controls="notifPanel" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span class="notif-badge" id="notifBadge" hidden>0</span>
+      </button>
       <button class="ghost" id="toggleSettings" type="button" aria-haspopup="dialog" aria-controls="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
         <span class="lbl">ตั้งค่า</span>
@@ -512,6 +570,23 @@
     </button>
   </div>
 </header>
+
+<div id="notifPanel" class="notif-panel core-only" hidden role="dialog" aria-label="การแจ้งเตือน">
+  <div class="notif-head">
+    <h3>การแจ้งเตือน</h3>
+    <div class="notif-head-actions">
+      <button class="ghost" id="notifMarkAll" type="button">อ่านทั้งหมดแล้ว</button>
+      <button class="ghost" id="notifClose" type="button" aria-label="ปิดการแจ้งเตือน">×</button>
+    </div>
+  </div>
+  <div class="notif-browser-bar">
+    <span id="notifBrowserStatus">แจ้งเตือนเบราว์เซอร์: ปิดอยู่</span>
+    <button class="ghost" id="notifBrowserBtn" type="button">เปิดแจ้งเตือนเบราว์เซอร์</button>
+  </div>
+  <div class="notif-list" id="notifList">
+    <div class="notif-empty">ยังไม่มีการแจ้งเตือน</div>
+  </div>
+</div>
 
 <div id="loginBanner" role="alert">
   <div class="login-card">
@@ -829,6 +904,25 @@
       <button id="saveAdvanced" type="button">บันทึกปลายทาง</button>
     </div>
     <div><span class="pill" id="advancedState" role="status">ใช้ SYDEAR Gateway ตามค่าเริ่มต้น</span></div>
+  </div></details>
+
+  <details class="card core-only" id="filesPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span class="ttl">ไฟล์ของฉัน<small>พื้นที่เก็บไฟล์และดาวน์โหลด</small></span></summary>
+  <div class="card-body">
+    <p>ไฟล์ที่ผู้ช่วย AI สร้างหรือบันทึกไว้สำหรับบัญชีของท่าน สามารถดาวน์โหลดหรือลบได้จากที่นี่ (สูงสุด 2 MB ต่อไฟล์ · รวมไม่เกิน 25 MB)</p>
+    <div class="row">
+      <button class="ghost" id="refreshFilesBtn" type="button">รีเฟรชรายการไฟล์</button>
+    </div>
+    <p id="filesStatus" role="status"></p>
+    <div id="filesList" style="display:grid;gap:8px"></div>
+  </div></details>
+
+  <details class="card core-only" id="notificationsPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span><span class="ttl">การแจ้งเตือนเบราว์เซอร์<small>แจ้งเตือนเมื่อมีงานตั้งเวลาหรืองานเบื้องหลังเสร็จสิ้น</small></span></summary>
+  <div class="card-body">
+    <p>เปิดรับการแจ้งเตือนผ่านเบราว์เซอร์ เพื่อให้ทราบทันทีเมื่อมีงานตั้งเวลาหรืองานเบื้องหลังทำงานเสร็จสิ้น</p>
+    <div class="row" style="align-items:center;justify-content:space-between">
+      <span id="settingsBrowserNotifStatus" class="pill">ปิดอยู่</span>
+      <button class="ghost" id="settingsBrowserNotifBtn" type="button">เปิดแจ้งเตือนเบราว์เซอร์</button>
+    </div>
   </div></details>
 
   <details class="card"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg></span><span class="ttl">เครื่องมือภายนอก · MCP<small>เชื่อมเซิร์ฟเวอร์เครื่องมือที่ไว้ใจได้</small></span></summary>

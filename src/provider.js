@@ -3,6 +3,8 @@
 
 import { redactSecrets } from "./secrets.js";
 import { classifyCreditError, errorBodyText } from "./credit-errors.js";
+import { clampMaxTokens, DEFAULT_CHAT_MAX_TOKENS } from "./context-budget.js";
+import { parseRetryAfterMs } from "./rate-queue.js";
 import {
   DEFAULT_LLM_TIMEOUT_MS, anySignal, createTimeoutSignal, envTimeouts,
 } from "./timeouts.js";
@@ -33,17 +35,23 @@ export class ProviderError extends Error {
   }
 }
 
-function classifyHttp(status, detail) {
+function classifyHttp(status, detail, retryAfter = null) {
   if (status === 401) return new ProviderError("auth", "คีย์ไม่ถูกต้องหรือหมดอายุ ลองตรวจคีย์ในตั้งค่าอีกครั้ง");
   const credit = classifyCreditError(status, detail);
   if (credit) {
-    const err = new ProviderError("quota", credit.message);
+    const err = new ProviderError(credit.kind || "quota", credit.message);
     err.code = credit.code;
+    err.status = status;
     return err;
   }
   if (status === 403)
     return new ProviderError("quota", "คีย์ถูกจำกัดสิทธิ์การใช้งาน กรุณาตรวจสอบคีย์ในหน้าตั้งค่า");
-  if (status === 429) return new ProviderError("rate_limit", "เรียกถี่เกินเพดาน รอสักครู่แล้วลองใหม่");
+  if (status === 429) {
+    const err = new ProviderError("rate_limit", "เรียกถี่เกินเพดาน รอสักครู่แล้วลองใหม่");
+    err.status = 429;
+    if (retryAfter != null && retryAfter !== "") err.retryAfterMs = parseRetryAfterMs(retryAfter);
+    return err;
+  }
   if (status === 400) return new ProviderError("invalid_request", "คำขอไม่ถูกต้อง ตรวจโมเดลและข้อความแล้วลองใหม่");
   const extra = detail ? " " + detail : "";
   return new ProviderError("upstream", `เกตเวย์ตอบกลับผิดพลาด (${status})${extra}`.trim());
@@ -93,7 +101,7 @@ export function createProvider({
   };
   const secrets = [apiKey].filter(Boolean);
 
-  async function chat({ modelId, model, messages, tools, signal, onDelta } = {}) {
+  async function chat({ modelId, model, messages, tools, maxTokens, max_tokens, streamOptions, signal, onDelta } = {}) {
     const timer = createTimeoutSignal(resolvedTimeout, "เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง");
     const combined = anySignal([timer.signal, signal]);
     const url = chatCompletionsUrl(baseUrl);
@@ -109,6 +117,8 @@ export function createProvider({
           model: modelId || model,
           messages,
           stream: true,
+          max_tokens: clampMaxTokens(maxTokens ?? max_tokens, DEFAULT_CHAT_MAX_TOKENS),
+          stream_options: streamOptions ?? { include_usage: true },
           ...(tools && tools.length ? { tools } : {}),
         }),
         signal: combined,
@@ -132,7 +142,8 @@ export function createProvider({
         const body = await res.json();
         detail = redactSecrets(errorBodyText(body), secrets);
       } catch { /* non-JSON error body */ }
-      throw classifyHttp(res.status, res.status >= 500 || res.status === 402 || /insufficient/i.test(detail) ? detail : "");
+      const retryAfter = res.headers?.get?.("retry-after") ?? null;
+      throw classifyHttp(res.status, res.status >= 500 || res.status === 402 || res.status === 429 || /insufficient|debt|credit|balance|spu|quota/i.test(detail) ? detail : "", retryAfter);
     }
 
     if (!res.body) {
@@ -176,7 +187,7 @@ export function createProvider({
           catch { throw new ProviderError("upstream", "ข้อมูลจากเกตเวย์ไม่ถูกต้อง ลองใหม่อีกครั้ง"); }
           if (chunk.error) throw new ProviderError("upstream", "Gateway stream error");
           const reason = chunk.choices?.[0]?.finish_reason;
-          if (reason && !["stop", "tool_calls"].includes(reason))
+          if (reason && !["stop", "tool_calls", "length"].includes(reason))
             throw new ProviderError("upstream", "คำตอบไม่สมบูรณ์");
           if (reason) { complete = true; finishReason = reason; }
           if (chunk.usage) usage = chunk.usage;

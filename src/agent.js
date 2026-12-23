@@ -1,7 +1,14 @@
 // Channel-independent autonomous multi-step agent loop.
-// Commit a turn only after every tool request has a reply.
+// Commit a turn only after every tool request has a reply (or at a clean
+// mid-turn tool checkpoint when credits are exhausted so work is never lost).
 import { fitImagesToBudget, stripUiFields } from "./attachments.js";
 import { anySignal, createTimeoutSignal, envTimeouts, isTimeoutError } from "./timeouts.js";
+import {
+  chooseMaxTokens, compactHistory, compactTurnMessages, estimateTokens,
+  extractPlainText, selectToolsForContext,
+} from "./context-budget.js";
+import { isCreditError } from "./credit-errors.js";
+import { createRateQueue } from "./rate-queue.js";
 
 export const DEFAULT_MAX_CALLS = 12;
 export const DEFAULT_MAX_ROUNDS = 12;
@@ -60,15 +67,38 @@ function isToolErrorOutput(text) {
   return false;
 }
 
+function formatBudgetStopSummary(usage, budgetTokens) {
+  return `หยุดการทำงานชั่วคราว เนื่องจากใช้โทเคนถึงเพดานที่ตั้งไว้แล้ว (${usage.totalTokens.toLocaleString("en-US")} / ${budgetTokens.toLocaleString("en-US")} tokens ใน ${usage.rounds} รอบ) ท่านสามารถส่งข้อความต่อหรือปรับเพดานงบประมาณในหน้าตั้งค่าได้`;
+}
+
 export async function runTurn({
   chat, registry, history, system, text, signal, approve = async () => false,
   onText = () => {}, onTool = () => {}, onStatus = () => {},
+  onUsage = () => {}, onCheckpoint = () => {}, onBudgetExceeded = null,
   maxCalls = DEFAULT_MAX_CALLS, maxRounds = DEFAULT_MAX_ROUNDS, timeouts,
+  maxTokens, turnBudgetTokens = 0, contextBudget, allTools = false,
+  rateQueue, resume = false,
 }) {
   const limits = { ...envTimeouts(), ...timeouts };
   const turnTimer = createTimeoutSignal(limits.turnMs, "งานนี้ใช้เวลานานเกินกำหนด ลองแบ่งงานแล้วส่งใหม่");
   const turnSignal = anySignal([signal, turnTimer.signal]);
-  const turn = [{ role: "user", content: text }];
+  const turn = resume ? [] : [{ role: "user", content: text }];
+  const plainUserText = resume
+    ? extractPlainText([...history].reverse().find(m => m?.role === "user")?.content || "")
+    : extractPlainText(text);
+  const resolvedMaxTokens = maxTokens ?? chooseMaxTokens({ text: plainUserText });
+  const queue = rateQueue || createRateQueue();
+
+  const baseBudget = Math.max(0, Math.floor(Number(turnBudgetTokens) || 0));
+  let effectiveBudget = baseBudget;
+  const usage = {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    rounds: 0,
+    estimated: false,
+  };
+
   const check = () => {
     if (turnTimer.signal.aborted && !signal?.aborted)
       throw Object.assign(new Error("งานนี้ใช้เวลานานเกินกำหนด ลองแบ่งงานแล้วส่งใหม่"), { kind: "timeout" });
@@ -78,36 +108,131 @@ export async function runTurn({
   const callCounts = new Map();
   const failedCalls = new Set();
   const roundsLimit = Math.max(1, Number(maxRounds) || DEFAULT_MAX_ROUNDS);
+  let committedCheckpoint = false;
+
   try {
     for (let round = 0; round < roundsLimit; round++) {
       check();
+
+      // Per-turn token budget cap check before starting the next LLM round.
+      if (round > 0 && effectiveBudget > 0 && usage.totalTokens >= effectiveBudget) {
+        let shouldContinue = false;
+        if (typeof onBudgetExceeded === "function") {
+          shouldContinue = Boolean(await onBudgetExceeded({
+            usedTokens: usage.totalTokens,
+            budgetTokens: effectiveBudget,
+            baseBudget,
+            rounds: usage.rounds,
+          }));
+        }
+        if (shouldContinue) {
+          effectiveBudget += baseBudget > 0 ? baseBudget : effectiveBudget;
+        } else {
+          const summary = formatBudgetStopSummary(usage, effectiveBudget);
+          turn.push({ role: "assistant", content: summary });
+          history.push(...turn);
+          await onCheckpoint({
+            historySnapshot: [...history],
+            turnMessages: [...turn],
+            usage: { ...usage },
+            rounds: usage.rounds,
+            stoppedByBudget: true,
+          });
+          return { content: summary, calls, usage: { ...usage }, stoppedByBudget: true };
+        }
+      }
+
       onStatus({
         phase: "thinking",
         round: round + 1,
         text: round === 0 ? "กำลังคิด…" : "กำลังวิเคราะห์ผลลัพธ์และวางแผนขั้นถัดไป…",
       });
+
+      const compactedHist = compactHistory(history, contextBudget);
+      const compactedTurn = compactTurnMessages(turn, contextBudget);
+      const outboundMessages = fitImagesToBudget(stripUiFields([
+        { role: "system", content: system },
+        ...compactedHist.messages,
+        ...compactedTurn,
+      ]));
+      const outboundTools = selectToolsForContext(registry.schemas(), {
+        text: plainUserText,
+        history,
+        activeTurn: turn,
+        allTools,
+      });
+
       const llmTimer = createTimeoutSignal(limits.llmMs, "เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง");
-      let content, toolCalls = [];
+      let content, toolCalls = [], roundUsage = null;
       try {
-        ({ content, toolCalls = [] } = await chat({
-          // Older images are replaced by a note only in the outgoing request
-          // when the image data would exceed the gateway input limit.
-          messages: fitImagesToBudget(stripUiFields([{ role: "system", content: system }, ...history, ...turn])),
-          tools: registry.schemas(), signal: anySignal([turnSignal, llmTimer.signal]), onDelta: onText,
-        }));
+        const res = await queue.run(
+          () => chat({
+            messages: outboundMessages,
+            tools: outboundTools,
+            maxTokens: resolvedMaxTokens,
+            signal: anySignal([turnSignal, llmTimer.signal]),
+            onDelta: onText,
+          }),
+          { signal: anySignal([turnSignal, llmTimer.signal]), onStatus },
+        );
+        ({ content, toolCalls = [], usage: roundUsage = null } = res || {});
       } catch (err) {
         if (llmTimer.signal.aborted && !signal?.aborted && !turnTimer.signal.aborted)
           throw Object.assign(new Error("เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง"), { kind: "timeout" });
         if (turnTimer.signal.aborted && !signal?.aborted)
           throw Object.assign(new Error("งานนี้ใช้เวลานานเกินกำหนด ลองแบ่งงานแล้วส่งใหม่"), { kind: "timeout" });
+        if (isCreditError(err) && !committedCheckpoint) {
+          const hasCompletedToolStep = turn.length > 0 && turn[turn.length - 1]?.role === "tool";
+          if (hasCompletedToolStep) {
+            history.push(...turn);
+            committedCheckpoint = true;
+            const checkpoint = {
+              historySnapshot: [...history],
+              turnMessages: [...turn],
+              usage: { ...usage },
+              rounds: usage.rounds,
+              resumable: true,
+            };
+            err.checkpoint = checkpoint;
+            await onCheckpoint(checkpoint);
+          } else if (resume && history.length > 0 && history[history.length - 1]?.role === "tool") {
+            err.checkpoint = {
+              historySnapshot: [...history],
+              turnMessages: [],
+              usage: { ...usage },
+              rounds: usage.rounds,
+              resumable: true,
+            };
+          }
+        }
         throw err;
       } finally { llmTimer.clear(); }
       check();
+
+      // Accumulate real Gateway usage (fall back to estimate only when absent).
+      usage.rounds++;
+      if (roundUsage && (Number.isFinite(roundUsage.total_tokens) || Number.isFinite(roundUsage.prompt_tokens))) {
+        const pt = Number.isFinite(roundUsage.prompt_tokens) ? roundUsage.prompt_tokens : 0;
+        const ct = Number.isFinite(roundUsage.completion_tokens) ? roundUsage.completion_tokens : 0;
+        const tt = Number.isFinite(roundUsage.total_tokens) ? roundUsage.total_tokens : (pt + ct);
+        usage.promptTokens += pt;
+        usage.completionTokens += ct;
+        usage.totalTokens += tt;
+      } else {
+        usage.estimated = true;
+        const pt = estimateTokens(outboundMessages);
+        const ct = estimateTokens(content || "") + estimateTokens(toolCalls);
+        usage.promptTokens += pt;
+        usage.completionTokens += ct;
+        usage.totalTokens += pt + ct;
+      }
+      onUsage({ ...usage, budgetTokens: effectiveBudget });
+
       if (!toolCalls.length) {
         if (!content) throw new Error("โมเดลไม่ได้ส่งคำตอบ");
         turn.push({ role: "assistant", content });
         history.push(...turn);
-        return { content, calls };
+        return { content, calls, usage: { ...usage } };
       }
       if (round === roundsLimit - 1 || calls + toolCalls.length > maxCalls)
         throw new Error("หยุดก่อนเรียกเครื่องมือเพิ่ม เพราะถึงเพดานงานนี้");
@@ -186,6 +311,14 @@ export async function runTurn({
         onTool(name, { media: toolMedia });
         turn.push({ role: "tool", tool_call_id: req.id, content: contentOut.slice(0, 16000) });
       }
+
+      // Emit mid-turn checkpoint after all tool calls in this round complete.
+      await onCheckpoint({
+        historySnapshot: [...history, ...turn],
+        turnMessages: [...turn],
+        usage: { ...usage },
+        rounds: round + 1,
+      });
     }
   } catch (err) {
     if (isTimeoutError(err) || (turnTimer.signal.aborted && !signal?.aborted)) {

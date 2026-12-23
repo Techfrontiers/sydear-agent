@@ -242,3 +242,16 @@ export async function infoDialog({
     confirmButtonText: confirmText,
   });
 }
+
+export async function confirmBudgetContinue({ usedTokens = 0, budgetTokens = 30000, baseBudget = 30000 } = {}) {
+  const used = Number(usedTokens || 0).toLocaleString("en-US");
+  const budget = Number(budgetTokens || 0).toLocaleString("en-US");
+  const add = Number(baseBudget || budgetTokens || 30000).toLocaleString("en-US");
+  return confirmDialog({
+    title: "ถึงเพดานงบประมาณต่องานแล้ว",
+    text: `ใช้โทเคนถึงเพดานที่ตั้งไว้แล้ว (${used} / ${budget} tokens) ต้องการทำต่อหรือไม่?`,
+    confirmText: `ทำต่อ (+${add} tokens)`,
+    cancelText: "หยุดและสรุปผลตอนนี้",
+    icon: "warning",
+  });
+}

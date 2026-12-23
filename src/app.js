@@ -3,7 +3,9 @@ import { McpClient } from "./mcp.js";
 import { registerClock } from "./skills.js";
 import { MODELS, streamChat } from "./gateway.js";
 import { GATEWAY_BASE } from "./provider.js";
-import { CREDIT_TOPUP_LABEL, CREDIT_TOPUP_URL, INSUFFICIENT_CREDITS, isCreditMessage } from "./credit-errors.js";
+import { CREDIT_TOPUP_BUTTON_LABEL, CREDIT_TOPUP_LABEL, CREDIT_TOPUP_URL, INSUFFICIENT_CREDITS, isCreditError, isCreditMessage } from "./credit-errors.js";
+import { DEFAULT_TURN_BUDGET_TOKENS, boundTurnBudgetTokens } from "./context-budget.js";
+import { createRateQueue } from "./rate-queue.js";
 import { originOf } from "./safe-url.js";
 import { envTimeouts } from "./timeouts.js";
 import {
@@ -24,7 +26,7 @@ import { createCoreClient, createRemoteComputeProvider, streamCoreChat } from ".
 import { syncMemoriesFromCore, syncSessionsFromCore } from "./core-sync.js";
 import { renderMarkdownInto, copyButton } from "./markdown.js";
 import {
-  approveTool, confirmDialog, confirmWithContent, infoDialog, promptDialog, readAllowAlways, resetAllowAlways,
+  approveTool, confirmBudgetContinue, confirmDialog, confirmWithContent, infoDialog, promptDialog, readAllowAlways, resetAllowAlways,
 } from "./dialogs.js";
 import { formatScheduleThai } from "./routines.js";
 import { registerWebTools } from "./web-tools.js";
@@ -61,6 +63,19 @@ const INSTABOX_MACHINE_STORAGE = "sydear-agent.instabox-machine";
 const history = []; // {role, content} — ไม่รวม system prompt
 const pendingAttachments = []; // { id, kind, name, bytes, dataUrl?, text?, truncated? }
 const coreClient = createCoreClient();
+const appRateQueue = createRateQueue();
+const TURN_BUDGET_KEY = "sydear-agent.turn-budget";
+function getTurnBudgetTokens() {
+  if (coreMode && coreSettings && coreSettings.turnBudgetTokens != null) {
+    return boundTurnBudgetTokens(coreSettings.turnBudgetTokens, DEFAULT_TURN_BUDGET_TOKENS);
+  }
+  const raw = localStorage.getItem(TURN_BUDGET_KEY);
+  return raw == null ? DEFAULT_TURN_BUDGET_TOKENS : boundTurnBudgetTokens(raw, DEFAULT_TURN_BUDGET_TOKENS);
+}
+function renderTurnBudgetInput() {
+  const el = $("turnBudgetTokens");
+  if (el) el.value = String(getTurnBudgetTokens());
+}
 const coreBoot = await coreClient.me();
 const coreMode = coreBoot.mode === "core";
 const coreSyncActive = () => coreMode && coreBoot.authenticated;
@@ -126,6 +141,22 @@ $("toggleSettings").addEventListener("click", async () => {
       loadArtifacts().catch(() => {});
     }
   }
+});
+renderTurnBudgetInput();
+$("saveTurnBudget")?.addEventListener?.("click", async () => {
+  const val = boundTurnBudgetTokens($("turnBudgetTokens")?.value, DEFAULT_TURN_BUDGET_TOKENS);
+  if ($("turnBudgetTokens")) $("turnBudgetTokens").value = String(val);
+  localStorage.setItem(TURN_BUDGET_KEY, String(val));
+  if (coreMode && coreBoot.authenticated) {
+    try {
+      coreSettings = await coreClient.saveSettings({ turnBudgetTokens: val });
+      renderCoreSettings();
+    } catch (err) {
+      showToast(err?.message || "บันทึกเพดานงบไม่สำเร็จ");
+      return;
+    }
+  }
+  showToast(val === 0 ? "ตั้งค่าไม่จำกัดงบต่องานแล้ว" : `บันทึกเพดานงบต่องาน ${val.toLocaleString("en-US")} tokens แล้ว`);
 });
 $("saveKey").addEventListener("click", async () => {
   const key = keyEl.value.trim();
@@ -251,6 +282,7 @@ function renderCoreSettings() {
   if ($("instaboxMachineName")) $("instaboxMachineName").value = coreSettings.instaboxMachineName || "";
   if ($("telegramOwnerId")) $("telegramOwnerId").value = coreSettings.telegramOwnerId || "";
   if ($("telegramEnabled")) $("telegramEnabled").checked = Boolean(coreSettings.telegramEnabled);
+  renderTurnBudgetInput();
   if ($("memberBadge")) {
     const credit = coreBoot.creditBalance == null ? "" : " · เครดิต " + coreBoot.creditBalance;
     renderMemberBadge((coreBoot.displayName || coreBoot.email || coreBoot.userId || "สมาชิก SYDEAR") + credit,
@@ -562,15 +594,39 @@ function addAssistantFooter(el, metaText) {
   el.append(row);
 }
 
-function addCreditTopupLink(bubble) {
+function formatUsageFooter(modelName, usage) {
+  if (!usage || !Number.isFinite(usage.totalTokens) || usage.totalTokens <= 0) return modelName;
+  const prefix = usage.estimated ? "~" : "";
+  const total = usage.totalTokens.toLocaleString("en-US");
+  const prompt = Number(usage.promptTokens || 0).toLocaleString("en-US");
+  const comp = Number(usage.completionTokens || 0).toLocaleString("en-US");
+  const roundsPart = usage.rounds > 1 ? ` • ${usage.rounds} รอบ` : "";
+  return `${modelName} • ${prefix}${total} tokens (เข้า ${prompt} / ออก ${comp})${roundsPart}`;
+}
+
+function addCreditTopupLink(bubble, { onResume = null } = {}) {
   if (!bubble || typeof bubble.append !== "function") return;
+  const wrap = document.createElement("div");
+  wrap.className = "credit-actions";
   const link = document.createElement("a");
   link.className = "credit-topup-link";
   link.href = CREDIT_TOPUP_URL;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.textContent = CREDIT_TOPUP_LABEL;
-  bubble.append(link);
+  link.textContent = onResume ? CREDIT_TOPUP_BUTTON_LABEL : CREDIT_TOPUP_LABEL;
+  wrap.append(link);
+  if (typeof onResume === "function") {
+    const resumeBtn = document.createElement("button");
+    resumeBtn.type = "button";
+    resumeBtn.className = "resume-checkpoint-btn";
+    resumeBtn.textContent = "ทำต่อจากจุดเดิม";
+    resumeBtn.onclick = () => {
+      resumeBtn.disabled = true;
+      onResume();
+    };
+    wrap.append(resumeBtn);
+  }
+  bubble.append(wrap);
 }
 
 function addMessage(role, text = "") {
@@ -1199,6 +1255,7 @@ $("composer").onsubmit = async e => {
   addMessage("user", userContent);
   const turnMedia = [];
   let bubble;
+  let lastSystemPrompt = "";
   try {
     const skills = (await ready).filter(enabled);
     const registry = new ToolRegistry();
@@ -1384,56 +1441,84 @@ $("composer").onsubmit = async e => {
       // Invoked synchronously after the final exact-content
       // revalidation, so the gateway request that leaves carries
       // exactly the verified memory text.
-      dispatch: built => runTurn({
-        history, system: built.system, text: userContent, registry,
-        signal: current.signal,
-        timeouts,
-        chat: async opts => {
-          bubble = addMessage("assistant", "กำลังคิด…");
-          showThinking(bubble);
-          let answer = "";
-          const onDelta = chunk => {
-            answer += chunk;
-            bubble.rawText = answer;
-            if (richDom() && typeof bubble.replaceChildren === "function") renderAssistant(bubble, answer);
-            else bubble.textContent = answer;
-            chatEl.scrollTop = chatEl.scrollHeight;
-          };
-          const result = coreMode
-            ? await streamCoreChat({ ...opts, model, onDelta })
-            : await streamChat({ ...opts, model, apiKey, timeoutMs: timeouts.llmMs,
-              baseUrl: providerSettings.baseUrl, onDelta });
-          finishTools();
-          if (!answer) bubble.remove();
-          else {
-            renderAssistant(bubble, answer);
-            if (turnFiles.length) attachDownloadFilesToBubble(bubble, turnFiles);
-            if (turnArtifacts.length) attachArtifactsToBubble(bubble, turnArtifacts);
-            addAssistantFooter(bubble, Number.isFinite(result.usage?.total_tokens)
-              ? model + " · " + result.usage.total_tokens + " tokens" : model);
-          }
-          return result;
-        },
-        approve: async (name, args, descriptor) => {
-          if (descriptor?.kind === "local") return true;
-          if (descriptor?.kind === "compute" || descriptor?.kind === "self") {
-            if (descriptor.readOnly) return true;
+      dispatch: built => {
+        lastSystemPrompt = built.system;
+        let lastUsage = null;
+        let lastBubble = null;
+        return runTurn({
+          history, system: built.system, text: userContent, registry,
+          signal: current.signal,
+          timeouts,
+          turnBudgetTokens: getTurnBudgetTokens(),
+          rateQueue: appRateQueue,
+          onUsage: u => {
+            lastUsage = u;
+            if (bubble && !bubble.rawText) {
+              const tok = u.totalTokens.toLocaleString("en-US");
+              showThinking(bubble, `ใช้ไปแล้ว ${u.estimated ? "~" : ""}${tok} tokens • รอบที่ ${u.rounds}`);
+            }
+          },
+          onBudgetExceeded: info => confirmBudgetContinue(info),
+          onCheckpoint: () => {},
+          chat: async opts => {
+            bubble = addMessage("assistant", "กำลังคิด…");
+            lastBubble = bubble;
+            showThinking(bubble);
+            let answer = "";
+            const onDelta = chunk => {
+              answer += chunk;
+              bubble.rawText = answer;
+              if (richDom() && typeof bubble.replaceChildren === "function") renderAssistant(bubble, answer);
+              else bubble.textContent = answer;
+              chatEl.scrollTop = chatEl.scrollHeight;
+            };
+            const result = coreMode
+              ? await streamCoreChat({ ...opts, model, onDelta })
+              : await streamChat({ ...opts, model, apiKey, timeoutMs: timeouts.llmMs,
+                baseUrl: providerSettings.baseUrl, onDelta });
+            finishTools();
+            if (!answer) bubble.remove();
+            else {
+              renderAssistant(bubble, answer);
+              if (turnFiles.length) attachDownloadFilesToBubble(bubble, turnFiles);
+              if (turnArtifacts.length) attachArtifactsToBubble(bubble, turnArtifacts);
+            }
+            return result;
+          },
+          approve: async (name, args, descriptor) => {
+            if (descriptor?.kind === "local") return true;
+            if (descriptor?.kind === "compute" || descriptor?.kind === "self") {
+              if (descriptor.readOnly) return true;
+              const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+            }
+            if (!descriptor?.endpoint) return false;
             const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+          },
+          onStatus: status => {
+            if (bubble && !bubble.rawText && status?.text) {
+              const suffix = lastUsage && lastUsage.totalTokens > 0
+                ? ` (ใช้ไปแล้ว ${lastUsage.estimated ? "~" : ""}${lastUsage.totalTokens.toLocaleString("en-US")} tokens • รอบที่ ${lastUsage.rounds})`
+                : "";
+              showThinking(bubble, status.text + suffix);
+            }
+          },
+          onTool: (name, info) => {
+            const card = addMessage("assistant", "เรียกเครื่องมือ · " + name);
+            if (info?.media?.length) {
+              attachMediaToTool(card, info.media);
+              turnMedia.push({ name, media: sanitizeMedia(info.media) });
+            }
+          },
+        }).then(turnRes => {
+          if (turnRes?.stoppedByBudget && (!lastBubble || !lastBubble.rawText)) {
+            const stopBubble = addMessage("assistant", turnRes.content);
+            addAssistantFooter(stopBubble, formatUsageFooter(model, turnRes.usage));
+          } else if (lastBubble && lastBubble.rawText) {
+            addAssistantFooter(lastBubble, formatUsageFooter(model, turnRes?.usage || lastUsage));
           }
-          if (!descriptor?.endpoint) return false;
-          const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
-        },
-        onStatus: status => {
-          if (bubble && !bubble.rawText && status?.text) showThinking(bubble, status.text);
-        },
-        onTool: (name, info) => {
-          const card = addMessage("assistant", "เรียกเครื่องมือ · " + name);
-          if (info?.media?.length) {
-            attachMediaToTool(card, info.media);
-            turnMedia.push({ name, media: sanitizeMedia(info.media) });
-          }
-        },
-      }),
+          return turnRes;
+        });
+      },
     });
     const built = approval.built;
     renderMemoryIndicator(built);
@@ -1511,8 +1596,116 @@ $("composer").onsubmit = async e => {
     if (bubble && (bubble.rawText ?? bubble.textContent) === "กำลังคิด…") bubble.remove();
     const shown = current.signal.aborted ? "หยุดแล้ว" : friendlyVisionError(err.message, { hadImages });
     const errBubble = addMessage("error", shown);
-    if (!current.signal.aborted && (err?.code === INSUFFICIENT_CREDITS || isCreditMessage(shown)))
-      addCreditTopupLink(errBubble);
+    if (!current.signal.aborted && (isCreditError(err) || err?.code === INSUFFICIENT_CREDITS || isCreditMessage(shown))) {
+      const hasCheckpoint = Boolean(err?.checkpoint?.resumable);
+      if (hasCheckpoint && persistOn() && history.length > historyBefore) {
+        const turnSessionId = activeSessionId;
+        const turnEpoch = roomEpoch;
+        const checkpointSlice = history.slice(historyBefore).map(m => ({ ...m }));
+        const saveCp = async () => {
+          try {
+            await restored;
+            const sameRoom = roomEpoch === turnEpoch;
+            let targetId = sameRoom ? activeSessionId : turnSessionId;
+            if (!targetId || !(await sessions.get(targetId))) {
+              targetId = (await sessions.create((text || contentText(userContent) || "ไฟล์แนบ").slice(0, 60))).id;
+              if (sameRoom) rememberActive(targetId, { sync: false });
+            }
+            await appendTurnWithQuotaRecovery(targetId, checkpointSlice);
+            if (coreSyncActive()) await pushSessionToCore(targetId, { setActive: sameRoom });
+            renderSessions();
+          } catch { /* non-fatal */ }
+        };
+        saveQueue = saveQueue.then(saveCp, saveCp);
+      }
+      addCreditTopupLink(errBubble, {
+        onResume: hasCheckpoint ? async () => {
+          if (current) return;
+          current = new AbortController();
+          sendBtn.hidden = modelEl.disabled = $("reset").disabled = true;
+          $("settings").inert = $("toggleSettings").disabled = true;
+          $("stop").hidden = false;
+          let resumeBubble = null;
+          let resumeUsage = null;
+          const beforeResume = history.length;
+          try {
+            const resumeRes = await runTurn({
+              history,
+              system: lastSystemPrompt || identitySystemPrompt({
+                agentName: currentIdentity.agentName, agentPersona: currentIdentity.agentPersona,
+                model, now: new Date(), withTools: true,
+              }),
+              text: "",
+              resume: true,
+              registry,
+              signal: current.signal,
+              timeouts,
+              turnBudgetTokens: getTurnBudgetTokens(),
+              rateQueue: appRateQueue,
+              onUsage: u => {
+                resumeUsage = u;
+                if (resumeBubble && !resumeBubble.rawText) {
+                  showThinking(resumeBubble, `ใช้ไปแล้ว ${u.estimated ? "~" : ""}${u.totalTokens.toLocaleString("en-US")} tokens • รอบที่ ${u.rounds}`);
+                }
+              },
+              onBudgetExceeded: info => confirmBudgetContinue(info),
+              onStatus: st => {
+                if (resumeBubble && !resumeBubble.rawText && st?.text) showThinking(resumeBubble, st.text);
+              },
+              onTool: (name, info) => {
+                const card = addMessage("assistant", "เรียกเครื่องมือ · " + name);
+                if (info?.media?.length) attachMediaToTool(card, info.media);
+              },
+              chat: async opts => {
+                resumeBubble = addMessage("assistant", "กำลังดำเนินการต่อจากจุดเดิม…");
+                showThinking(resumeBubble, "กำลังดำเนินการต่อจากจุดเดิม…");
+                let answer = "";
+                const onDelta = chunk => {
+                  answer += chunk;
+                  resumeBubble.rawText = answer;
+                  if (richDom() && typeof resumeBubble.replaceChildren === "function") renderAssistant(resumeBubble, answer);
+                  else resumeBubble.textContent = answer;
+                  chatEl.scrollTop = chatEl.scrollHeight;
+                };
+                const res = coreMode
+                  ? await streamCoreChat({ ...opts, model, onDelta })
+                  : await streamChat({ ...opts, model, apiKey, timeoutMs: timeouts.llmMs,
+                    baseUrl: providerSettings.baseUrl, onDelta });
+                if (!answer) resumeBubble.remove();
+                else renderAssistant(resumeBubble, answer);
+                return res;
+              },
+              approve: async (name, _args, descriptor) => {
+                if (descriptor?.kind === "local") return true;
+                if (descriptor?.readOnly) return true;
+                const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+              },
+            });
+            if (resumeBubble && resumeBubble.rawText) {
+              addAssistantFooter(resumeBubble, formatUsageFooter(model, resumeRes?.usage || resumeUsage));
+            }
+            if (persistOn() && history.length > beforeResume && activeSessionId) {
+              const slice = history.slice(beforeResume).map(m => ({ ...m }));
+              const tid = activeSessionId;
+              saveQueue = saveQueue.then(async () => {
+                await appendTurnWithQuotaRecovery(tid, slice);
+                if (coreSyncActive()) await pushSessionToCore(tid, { setActive: true });
+              }).catch(() => {});
+            }
+          } catch (resumeErr) {
+            if (resumeBubble && !resumeBubble.rawText) resumeBubble.remove();
+            const msg = current.signal.aborted ? "หยุดแล้ว" : (resumeErr?.message || "ดำเนินการต่อไม่สำเร็จ");
+            const eb = addMessage("error", msg);
+            if (!current.signal.aborted && isCreditError(resumeErr)) addCreditTopupLink(eb);
+          } finally {
+            current = null;
+            sendBtn.hidden = modelEl.disabled = $("reset").disabled = false;
+            $("settings").inert = $("toggleSettings").disabled = false;
+            $("stop").hidden = true;
+          }
+        } : null,
+      });
+    }
   } finally {
     current = null;
     sendBtn.hidden = modelEl.disabled = $("reset").disabled = false;

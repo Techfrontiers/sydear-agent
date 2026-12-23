@@ -1,4 +1,6 @@
 import { classifyCreditError } from "./credit-errors.js";
+import { clampMaxTokens, DEFAULT_CHAT_MAX_TOKENS } from "./context-budget.js";
+import { parseRetryAfterMs } from "./rate-queue.js";
 // Browser helper for Core Server mode. No Node built-ins.
 
 import { ComputeError } from "./compute.js";
@@ -453,14 +455,18 @@ export function createRemoteComputeProvider({
 }
 
 export async function streamCoreChat({
-  model, messages, tools, onDelta, signal, fetchImpl = globalThis.fetch,
+  model, messages, tools, maxTokens, max_tokens, streamOptions, onDelta, signal, fetchImpl = globalThis.fetch,
 } = {}) {
   const res = await fetchImpl("/api/gateway/chat", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify({
-      model, messages, stream: true,
+      model,
+      messages,
+      stream: true,
+      max_tokens: clampMaxTokens(maxTokens ?? max_tokens, DEFAULT_CHAT_MAX_TOKENS),
+      stream_options: streamOptions ?? { include_usage: true },
       ...(tools && tools.length ? { tools } : {}),
     }),
     signal,
@@ -474,13 +480,19 @@ export async function streamCoreChat({
       bodyCode = body.code;
     } catch { /* keep default */ }
     const err = new Error(message);
+    err.status = res.status;
     const credit = bodyCode === "insufficient_credits"
-      ? { code: "insufficient_credits" }
+      ? { code: "insufficient_credits", kind: res.status === 429 ? "insufficient_credits" : "quota" }
       : classifyCreditError(res.status, message);
     if (credit) {
       err.code = "insufficient_credits";
+      err.kind = credit.kind || "insufficient_credits";
       // Localize raw upstream text if an older server passed it through.
-      if (!/[ก-๙]/.test(message)) err.message = classifyCreditError(402, message).message;
+      if (!/[ก-๙]/.test(message)) err.message = classifyCreditError(res.status === 429 ? 429 : 402, message)?.message || message;
+    } else if (res.status === 429 || bodyCode === "rate_limit") {
+      err.kind = "rate_limit";
+      const ra = res.headers?.get?.("retry-after");
+      if (ra != null && ra !== "") err.retryAfterMs = parseRetryAfterMs(ra);
     }
     throw err;
   }
@@ -513,7 +525,7 @@ export async function streamCoreChat({
       const chunk = JSON.parse(data);
       if (chunk.error) throw new Error("Gateway stream error");
       const reason = chunk.choices?.[0]?.finish_reason;
-      if (reason && !["stop", "tool_calls"].includes(reason)) throw new Error("คำตอบไม่สมบูรณ์");
+      if (reason && !["stop", "tool_calls", "length"].includes(reason)) throw new Error("คำตอบไม่สมบูรณ์");
       if (reason) { complete = true; finishReason = reason; }
       if (chunk.usage) usage = chunk.usage;
       const delta = chunk.choices?.[0]?.delta;

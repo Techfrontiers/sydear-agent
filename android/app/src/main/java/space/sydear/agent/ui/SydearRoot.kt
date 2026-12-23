@@ -2,6 +2,8 @@ package space.sydear.agent.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -535,6 +537,23 @@ private fun ChatShell(
                                 try { app.api.uploadFile(name, content); files = app.api.listFiles() } catch (_: Exception) {}
                             }
                         },
+                        onDownload = { file ->
+                            scope.launch {
+                                try {
+                                    val bytes = app.api.downloadFile(file.id)
+                                    val dir = File(app.cacheDir, "downloads").apply { mkdirs() }
+                                    val out = File(dir, file.name)
+                                    out.writeBytes(bytes)
+                                    val uri = FileProvider.getUriForFile(app, app.packageName + ".files", out)
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/octet-stream"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    app.startActivity(Intent.createChooser(share, "ดาวน์โหลด").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                } catch (_: Exception) { }
+                            }
+                        },
                         onDelete = { id ->
                             scope.launch {
                                 try { app.api.deleteFile(id); files = app.api.listFiles() } catch (_: Exception) {}
@@ -775,6 +794,7 @@ private fun FilesPane(
     files: List<FileItem>,
     onRefresh: () -> Unit,
     onUpload: (String, String) -> Unit,
+    onDownload: (FileItem) -> Unit,
     onDelete: (String) -> Unit,
 ) {
     var name by remember { mutableStateOf("บันทึก.txt") }
@@ -787,19 +807,25 @@ private fun FilesPane(
         }
     }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("ไฟล์ในพื้นที่ทำงานมีอายุ 1 ชั่วโมง แล้วจะถูกลบอัตโนมัติ", color = TextMuted)
+        Text("ไฟล์จะถูกลบอัตโนมัติภายใน 1 ชั่วโมง กรุณาดาวน์โหลดเก็บไว้", color = TextMuted)
         OutlinedTextField(name, { name = it }, label = { Text("ชื่อไฟล์") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(content, { content = it }, label = { Text("เนื้อหาไฟล์") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
         Row {
             Button(onClick = { onUpload(name, content) }, modifier = Modifier.padding(top = 8.dp)) { Text("อัปโหลดไฟล์") }
             TextButton(onClick = onRefresh, modifier = Modifier.padding(top = 8.dp)) { Text("รีเฟรช") }
         }
+        if (files.isEmpty()) {
+            Text("ยังไม่มีไฟล์ที่บันทึกไว้", color = TextMuted, modifier = Modifier.padding(top = 12.dp))
+        }
         LazyColumn {
             items(files, key = { it.id }) { file ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     Text(file.name, fontWeight = FontWeight.Bold)
                     Text("${file.sizeBytes} ไบต์ · ${TtlFormat.remaining(file.expiresAt, now)}", color = TextMuted, fontSize = 12.sp)
-                    TextButton(onClick = { onDelete(file.id) }) { Text("ลบไฟล์") }
+                    Row {
+                        TextButton(onClick = { onDownload(file) }) { Text("ดาวน์โหลด") }
+                        TextButton(onClick = { onDelete(file.id) }) { Text("ลบไฟล์") }
+                    }
                 }
             }
         }
@@ -812,11 +838,14 @@ private fun NotificationsPane(
     onReadAll: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Button(onClick = onReadAll) { Text("ทำเครื่องหมายว่าอ่านแล้วทั้งหมด") }
+        Button(onClick = onReadAll) { Text("อ่านทั้งหมดแล้ว") }
+        if (items.isEmpty()) {
+            Text("ยังไม่มีการแจ้งเตือน", color = TextMuted, modifier = Modifier.padding(top = 12.dp))
+        }
         LazyColumn {
             items(items, key = { it.id }) { item ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Text(item.title, fontWeight = FontWeight.Bold)
+                    Text(item.title.ifBlank { "การแจ้งเตือน" }, fontWeight = FontWeight.Bold)
                     Text(item.body, color = TextMuted)
                 }
             }

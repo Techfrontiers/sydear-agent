@@ -85,6 +85,12 @@ export function createCoreClient({
       if (!res.ok) throw new Error(data.error || "เปิดอ่านหน้าเว็บไม่สำเร็จ");
       return data;
     },
+    async reverseGeocode(lat, lng, signal) {
+      const q = new URLSearchParams({ lat: String(lat), lng: String(lng) });
+      const { res, data } = await request("/api/geocode/reverse?" + q.toString(), { signal });
+      if (!res.ok) throw new Error(data.error || "แปลงพิกัดเป็นชื่อพื้นที่ไม่สำเร็จ");
+      return data;
+    },
     async issueKey() {
       const { res, data } = await request("/api/gateway/issue-key", { method: "POST", body: {} });
       if (!res.ok) throw new Error(data.error || "ออกคีย์ไม่สำเร็จ");

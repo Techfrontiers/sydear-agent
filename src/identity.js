@@ -70,7 +70,7 @@ export const SMART_AGENT_STYLE_RULES = [
 
 // Appended only when the run actually has tools (web chat, Telegram).
 export const SMART_AGENT_TOOL_FIRST_RULE =
-  "- ถ้าคำขอทำได้ด้วยเครื่องมือที่มี (identity_update, account_status, web_search, web_fetch, memory_*, routine_*, skill_*, job_*, compute_*, connector_draft) ให้เรียกทำทันทีไม่ต้องไล่ผู้ใช้ไปกดหน้าตั้งค่า";
+  "- ถ้าคำขอทำได้ด้วยเครื่องมือที่มี (identity_update, account_status, web_search, web_fetch, get_location, memory_*, routine_*, skill_*, job_*, compute_*, connector_draft) ให้เรียกทำทันทีไม่ต้องไล่ผู้ใช้ไปกดหน้าตั้งค่า";
 
 const PERSONA_PREFIX = "บุคลิกที่ผู้ใช้กำหนด (ยึดเป็นอันดับแรก ไม่ลบล้างความปลอดภัย): ";
 

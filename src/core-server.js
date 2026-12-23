@@ -20,6 +20,7 @@ import { createRoutineScheduler } from "./routines.js";
 import { MAX_ACTIVE_JOBS, createJobRunner } from "./jobs.js";
 import { createConnectorService } from "./connectors.js";
 import { fetchPublicWebPage, searchPublicWeb } from "./web-tools.js";
+import { createReverseGeocoder, parseCoordinate } from "./geocode.js";
 import {
   CONSOLE_URL, SPU_RATE_NOTE, approxThb, bangkokIso, identitySystemPrompt,
 } from "./identity.js";
@@ -196,6 +197,7 @@ export async function createCoreRuntime({
   connectorFetchImpl,
   connectorLookup,
   webFetchImpl,
+  geocodeFetchImpl,
   webLookup,
   webRateLimit = 30,
   buildVersion: buildVersionOption,
@@ -399,6 +401,8 @@ export async function createCoreRuntime({
     webCalls.set(userId, recent);
     return false;
   }
+
+  const reverseGeocode = createReverseGeocoder({ fetchImpl: geocodeFetchImpl || globalThis.fetch });
 
   async function syncTelegram(userId) {
     const priv = store.getPrivate(userId);
@@ -611,6 +615,19 @@ export async function createCoreRuntime({
           maxChars: body.maxChars, fetchImpl: webFetchImpl || globalThis.fetch,
           ...(webLookup ? { lookupImpl: webLookup } : {}),
         }));
+      }
+
+      // Reverse geocoding for get_location (Nominatim, cached, never fails the caller).
+      if (path === "/api/geocode/reverse" && method === "GET") {
+        const lat = parseCoordinate(url.searchParams.get("lat") ?? "", -90, 90);
+        const lng = parseCoordinate(url.searchParams.get("lng") ?? "", -180, 180);
+        if (lat === null || lng === null)
+          return sendJson(res, 400, { error: "พิกัดไม่ถูกต้อง (lat ต้องอยู่ระหว่าง -90 ถึง 90 และ lng ระหว่าง -180 ถึง 180)" });
+        if (webRateLimited(userId))
+          return sendJson(res, 429, { error: "เรียกใช้เครื่องมือถี่เกินไป กรุณารอสักครู่แล้วลองใหม่อีกครั้ง" });
+        const geo = await reverseGeocode(lat, lng);
+        delete geo.cached;
+        return sendJson(res, 200, geo);
       }
 
       if (path === "/api/gateway/issue-key" && method === "POST") {

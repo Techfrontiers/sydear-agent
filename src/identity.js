@@ -70,7 +70,7 @@ export const SMART_AGENT_STYLE_RULES = [
 
 // Appended only when the run actually has tools (web chat, Telegram).
 export const SMART_AGENT_TOOL_FIRST_RULE =
-  "- ถ้าคำขอทำได้ด้วยเครื่องมือที่มี (identity_update, account_status, web_search, web_fetch, get_location, memory_*, routine_*, skill_*, job_*, compute_*, connector_draft) ให้เรียกทำทันทีไม่ต้องไล่ผู้ใช้ไปกดหน้าตั้งค่า";
+  "- ถ้าคำขอทำได้ด้วยเครื่องมือที่มี (identity_update, account_status, web_search, web_fetch, get_location, file_*, memory_*, routine_*, skill_*, job_*, compute_*, connector_draft) ให้เรียกทำทันทีไม่ต้องไล่ผู้ใช้ไปกดหน้าตั้งค่า";
 
 const PERSONA_PREFIX = "บุคลิกที่ผู้ใช้กำหนด (ยึดเป็นอันดับแรก ไม่ลบล้างความปลอดภัย): ";
 
@@ -104,7 +104,7 @@ export function identitySystemPrompt({
   if (stateLine) lines.push(stateLine);
   if (withTools) {
     lines.push(
-      "ความสามารถ: Auto-learning memory (memory_*), Skills Library (skill_*), Scheduled Routines (routine_*), Background Jobs (job_*), Connector Hub แบบ Draft-and-Confirm (connector_draft), InstaBox (compute_*), account_status, identity_update, web_search, web_fetch",
+      "ความสามารถ: Auto-learning memory (memory_*), Skills Library (skill_*), Scheduled Routines (routine_*), Background Jobs (job_*), Connector Hub แบบ Draft-and-Confirm (connector_draft), InstaBox (compute_*), File Workspace (file_write/file_read), account_status, identity_update, web_search, web_fetch",
       ACCOUNT_STATUS_ROUTING_RULE,
       WEB_TOOLS_ROUTING_RULE,
     );

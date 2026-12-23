@@ -329,6 +329,7 @@ export function createRoutineScheduler({
   store,
   runPrompt,
   deliverTelegram,
+  onNotification = null,
   now = () => Date.now(),
   intervalMs = 30_000,
   log = console,
@@ -337,6 +338,26 @@ export function createRoutineScheduler({
   const runningKeys = new Set();
   let timer = null;
   let stopped = false;
+
+
+  function notifyRoutine(uid, routine, { status, outputText, errorText, finishedAt }) {
+    if (typeof store.createNotification !== "function") return;
+    try {
+      const isErr = status === "error";
+      const title = (isErr ? "งานตั้งเวลาล้มเหลว: " : "งานตั้งเวลาสำเร็จ: ") + String(routine?.name || "");
+      const preview = String(isErr ? errorText : outputText).replace(/\s+/g, " ").trim().slice(0, 220);
+      const notif = store.createNotification(uid, {
+        category: "routine",
+        title,
+        body: preview,
+        refId: routine?.id || null,
+        createdAt: finishedAt,
+      });
+      onNotification?.(uid, notif);
+    } catch (err) {
+      log.error?.("routine notification error: " + (err?.message || err));
+    }
+  }
 
   async function executeRoutine(userId, routineId, { manual = false } = {}) {
     const uid = String(userId);
@@ -419,7 +440,7 @@ export function createRoutineScheduler({
         ? computeNextRunAt(latest, finishedAt)
         : null;
 
-      return store.recordRoutineRun(uid, rid, {
+      const recorded = store.recordRoutineRun(uid, rid, {
         startedAt,
         finishedAt,
         status,
@@ -429,6 +450,8 @@ export function createRoutineScheduler({
         errorText,
         nextRunAt,
       });
+      notifyRoutine(uid, latest, { status, outputText, errorText, finishedAt });
+      return recorded;
     } catch (err) {
       const finishedAt = now();
       status = "error";
@@ -439,7 +462,7 @@ export function createRoutineScheduler({
         try { nextRunAt = computeNextRunAt(latest, finishedAt); }
         catch { nextRunAt = null; }
       }
-      return store.recordRoutineRun(uid, rid, {
+      const recorded = store.recordRoutineRun(uid, rid, {
         startedAt,
         finishedAt,
         status,
@@ -449,6 +472,8 @@ export function createRoutineScheduler({
         errorText,
         nextRunAt,
       });
+      notifyRoutine(uid, latest, { status, outputText, errorText, finishedAt });
+      return recorded;
     } finally {
       runningKeys.delete(lockKey);
     }

@@ -20,6 +20,7 @@ export function createTelegramManager({
   instaboxBaseUrl,
   getIdentity = null,
   getSelfTools = null,
+  getFileTools = null,
   log = console,
 } = {}) {
   const bots = new Map();
@@ -106,6 +107,7 @@ export function createTelegramManager({
         // Looked up on every Telegram turn: no bot restart needed for identity changes.
         getIdentity: getIdentity ? () => getIdentity(id) : undefined,
         selfTools: getSelfTools ? getSelfTools(id) : undefined,
+        fileTools: getFileTools ? getFileTools(id) : undefined,
       });
     } catch (err) {
       const lastError = redactSecrets(err?.message || "เริ่มบอท Telegram ไม่สำเร็จ", extras);

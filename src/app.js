@@ -30,6 +30,7 @@ import { formatScheduleThai } from "./routines.js";
 import { registerWebTools } from "./web-tools.js";
 import { registerSelfManagementTools } from "./self-tools.js";
 import { registerLocationTool } from "./location-tools.js";
+import { formatFileSize, registerFileTools } from "./file-tools.js";
 import { createVoiceController, SPEAK_LABEL } from "./voice.js";
 import { filterSessions, formatSessionMarkdown, safeExportFilename } from "./chat-export.js";
 import {
@@ -117,7 +118,10 @@ keyEl.value = coreMode ? "" : (localStorage.getItem(KEY_STORAGE) || "");
 renderKeyState();
 $("toggleSettings").addEventListener("click", async () => {
   $("settings").classList.toggle("open");
-  if ($("settings").classList.contains("open")) await inspectMemoryPreview();
+  if ($("settings").classList.contains("open")) {
+    await inspectMemoryPreview();
+    if (coreSyncActive()) loadFiles().catch(() => {});
+  }
 });
 $("saveKey").addEventListener("click", async () => {
   const key = keyEl.value.trim();
@@ -993,7 +997,10 @@ function renderStoredHistory(messages) {
   for (const message of messages) {
     if (message.role === "user") addMessage("user", message.content);
     else if (message.role === "assistant") {
-      if (message.content) addMessage("assistant", message.content);
+      if (message.content) {
+        const el = addMessage("assistant", message.content);
+        if (Array.isArray(message.files) && message.files.length) attachDownloadFilesToBubble(el, message.files);
+      }
       for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : [])
         toolCards.push({ callId: call?.id, el: addMessage("assistant", TOOL_PREFIX + (call?.function?.name || "tool")) });
     } else if (message.role === "tool" && Array.isArray(message.media) && message.media.length) {
@@ -1036,6 +1043,8 @@ async function restoreActiveSession() {
     loadJobs().catch(() => {});
     loadConnectors().catch(() => {});
     loadDrafts().catch(() => {});
+    loadFiles().catch(() => {});
+    initNotifications();
   }
   if (!persistOn()) return;
   try {
@@ -1232,6 +1241,23 @@ $("composer").onsubmit = async e => {
       search: (query, limit) => coreClient.webSearch(query, limit),
       fetchPage: (url, maxChars) => coreClient.webFetch(url, maxChars),
     } : {});
+    const turnFiles = [];
+    // File Workspace: file_list, file_read, file_write (auto-approved), file_delete (confirmation)
+    registerFileTools(registry, coreSyncActive() ? {
+      listFiles: () => coreClient.listFiles(),
+      readFile: id => coreClient.getFile(id),
+      writeFile: payload => coreClient.saveFile(payload),
+      deleteFile: id => coreClient.deleteFile(id),
+      onFileCreated: file => {
+        if (file && file.id) {
+          const idx = turnFiles.findIndex(f => f.id === file.id);
+          if (idx >= 0) turnFiles[idx] = file;
+          else turnFiles.push(file);
+        }
+        loadFiles().catch(() => {});
+      },
+      onFileDeleted: () => { loadFiles().catch(() => {}); },
+    } : {});
     // get_location: ขอตำแหน่งจากเบราว์เซอร์ (เบราว์เซอร์ถามสิทธิ์เอง) แล้วแปลงเป็นชื่อพื้นที่ผ่าน Core เมื่อเข้าสู่ระบบ
     registerLocationTool(registry, coreSyncActive() ? {
       reverseGeocode: (lat, lng, signal) => coreClient.reverseGeocode(lat, lng, signal),
@@ -1359,6 +1385,7 @@ $("composer").onsubmit = async e => {
           if (!answer) bubble.remove();
           else {
             renderAssistant(bubble, answer);
+            if (turnFiles.length) attachDownloadFilesToBubble(bubble, turnFiles);
             addAssistantFooter(bubble, Number.isFinite(result.usage?.total_tokens)
               ? model + " · " + result.usage.total_tokens + " tokens" : model);
           }
@@ -1398,6 +1425,16 @@ $("composer").onsubmit = async e => {
     }
     const result = await approval.dispatched;
     void result;
+    if (turnFiles.length) {
+      for (let i = history.length - 1; i >= historyBefore; i--) {
+        if (history[i]?.role === "assistant" && history[i]?.content) {
+          history[i].files = turnFiles.map(f => ({
+            id: f.id, name: f.name, size_bytes: f.size_bytes, download_url: f.download_url,
+          }));
+          break;
+        }
+      }
+    }
     if (persistOn()) {
       // Saving must never turn a successful reply into an error bubble.
       // Queued in order and NOT awaited: the composer unlocks right away so a
@@ -3338,6 +3375,405 @@ syncConnectorFormType();
   inputEl?.addEventListener?.("focus", () => setTimeout(sync, 300));
   sync();
 })();
+
+
+// ---------- Per-User File Workspace UI ----------
+let userFiles = [];
+const filesListEl = $("filesList");
+const filesStatusEl = $("filesStatus");
+const refreshFilesBtn = $("refreshFilesBtn");
+
+function setFilesStatus(text) {
+  if (filesStatusEl) filesStatusEl.textContent = text || "";
+}
+
+function attachDownloadFilesToBubble(bubble, files) {
+  if (!bubble || !Array.isArray(files) || !files.length) return;
+  if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+  const existing = bubble.querySelector?.(".msg-download-files");
+  if (existing) existing.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "msg-download-files";
+  for (const file of files) {
+    if (!file || !file.id) continue;
+    const chip = document.createElement("div");
+    chip.className = "msg-download-chip";
+    const icon = document.createElement("span");
+    icon.textContent = "📄";
+    icon.setAttribute("aria-hidden", "true");
+    const nameEl = document.createElement("span");
+    nameEl.className = "chip-fname";
+    nameEl.textContent = file.name || "file";
+    nameEl.title = file.name || "";
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "chip-fsize";
+    sizeEl.textContent = formatFileSize(file.size_bytes);
+    const link = document.createElement("a");
+    link.href = file.download_url || ("/api/files/" + encodeURIComponent(file.id) + "/download");
+    link.setAttribute("download", file.name || "");
+    link.textContent = "ดาวน์โหลด";
+    chip.append(icon, nameEl, sizeEl, link);
+    wrap.append(chip);
+  }
+  if (wrap.childNodes.length) bubble.append(wrap);
+}
+
+function renderFiles() {
+  if (!filesListEl) return;
+  filesListEl.replaceChildren();
+  if (!userFiles.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "ยังไม่มีไฟล์ที่บันทึกไว้";
+    filesListEl.append(empty);
+    return;
+  }
+  for (const file of userFiles) {
+    const row = document.createElement("div");
+    row.className = "file-item";
+    const meta = document.createElement("div");
+    meta.className = "file-item-meta";
+    const nameEl = document.createElement("div");
+    nameEl.className = "file-item-name";
+    nameEl.textContent = file.name;
+    const subEl = document.createElement("div");
+    subEl.className = "file-item-sub";
+    subEl.textContent = formatFileSize(file.size_bytes) + (file.updated_at ? " · " + formatNotifBangkokTime(file.updated_at) : "");
+    meta.append(nameEl, subEl);
+    const actions = document.createElement("div");
+    actions.className = "file-item-actions";
+    const dl = document.createElement("a");
+    dl.className = "file-dl-link";
+    dl.href = file.download_url || ("/api/files/" + encodeURIComponent(file.id) + "/download");
+    dl.setAttribute("download", file.name || "");
+    dl.textContent = "ดาวน์โหลด";
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "ghost";
+    del.textContent = "ลบ";
+    del.onclick = async () => {
+      const ok = await confirmDialog({
+        title: "ลบไฟล์นี้หรือไม่?",
+        text: file.name,
+        icon: "warning",
+        confirmText: "ลบไฟล์",
+        danger: true,
+      });
+      if (!ok) return;
+      del.disabled = true;
+      try {
+        await coreClient.deleteFile(file.id);
+        setFilesStatus("ลบไฟล์เรียบร้อยแล้ว");
+        await loadFiles();
+      } catch (err) {
+        setFilesStatus(err?.message || "ลบไฟล์ไม่สำเร็จ");
+      } finally {
+        del.disabled = false;
+      }
+    };
+    actions.append(dl, del);
+    row.append(meta, actions);
+    filesListEl.append(row);
+  }
+}
+
+async function loadFiles() {
+  if (!coreSyncActive()) return;
+  try {
+    const data = await coreClient.listFiles();
+    userFiles = Array.isArray(data?.files) ? data.files : [];
+    renderFiles();
+  } catch (err) {
+    setFilesStatus(err?.message || "โหลดรายการไฟล์ไม่สำเร็จ");
+  }
+}
+
+refreshFilesBtn?.addEventListener?.("click", () => {
+  setFilesStatus("");
+  loadFiles().catch(() => {});
+});
+
+// ---------- Notification Center (In-App + Browser Notifications + SSE) ----------
+const BROWSER_NOTIF_KEY = "sydear:browserNotif";
+let userNotifications = [];
+let unreadNotifCount = 0;
+let notifEventSource = null;
+let notifPollTimer = null;
+let notifInitialized = false;
+const seenNotifIds = new Set();
+
+const notifBtnEl = $("notifBtn");
+const notifBadgeEl = $("notifBadge");
+const notifPanelEl = $("notifPanel");
+const notifListEl = $("notifList");
+const notifMarkAllEl = $("notifMarkAll");
+const notifCloseEl = $("notifClose");
+const notifBrowserStatusEl = $("notifBrowserStatus");
+const notifBrowserBtnEl = $("notifBrowserBtn");
+const settingsBrowserNotifStatusEl = $("settingsBrowserNotifStatus");
+const settingsBrowserNotifBtnEl = $("settingsBrowserNotifBtn");
+
+function formatNotifBangkokTime(ts) {
+  if (!ts) return "";
+  try {
+    return new Intl.DateTimeFormat("th-TH", {
+      timeZone: "Asia/Bangkok",
+      dateStyle: "short",
+      timeStyle: "short",
+    }).format(new Date(Number(ts))) + " น.";
+  } catch {
+    return "";
+  }
+}
+
+function browserNotifSupported() {
+  return typeof globalThis.Notification === "function";
+}
+
+function isBrowserNotifEnabled() {
+  if (!browserNotifSupported()) return false;
+  if (globalThis.Notification.permission !== "granted") return false;
+  return localStorage.getItem(BROWSER_NOTIF_KEY) !== "0";
+}
+
+function syncBrowserNotifUi() {
+  const supported = browserNotifSupported();
+  const perm = supported ? globalThis.Notification.permission : "unsupported";
+  let statusText = "ปิดอยู่";
+  let btnText = "เปิดแจ้งเตือนเบราว์เซอร์";
+  let disabled = false;
+  if (!supported || perm === "denied") {
+    statusText = "เบราว์เซอร์ไม่รองรับหรือถูกบล็อก";
+    btnText = "ไม่สามารถเปิดได้";
+    disabled = true;
+  } else if (isBrowserNotifEnabled()) {
+    statusText = "เปิดใช้งานแล้ว";
+    btnText = "ปิดแจ้งเตือนเบราว์เซอร์";
+  }
+  if (notifBrowserStatusEl) notifBrowserStatusEl.textContent = "แจ้งเตือนเบราว์เซอร์: " + statusText;
+  if (notifBrowserBtnEl) { notifBrowserBtnEl.textContent = btnText; notifBrowserBtnEl.disabled = disabled; }
+  if (settingsBrowserNotifStatusEl) settingsBrowserNotifStatusEl.textContent = statusText;
+  if (settingsBrowserNotifBtnEl) { settingsBrowserNotifBtnEl.textContent = btnText; settingsBrowserNotifBtnEl.disabled = disabled; }
+}
+
+async function toggleBrowserNotifications() {
+  if (!browserNotifSupported()) {
+    syncBrowserNotifUi();
+    return;
+  }
+  if (isBrowserNotifEnabled()) {
+    localStorage.setItem(BROWSER_NOTIF_KEY, "0");
+    syncBrowserNotifUi();
+    showToast("ปิดการแจ้งเตือนเบราว์เซอร์แล้ว");
+    return;
+  }
+  if (globalThis.Notification.permission === "granted") {
+    localStorage.setItem(BROWSER_NOTIF_KEY, "1");
+    syncBrowserNotifUi();
+    showToast("เปิดการแจ้งเตือนเบราว์เซอร์แล้ว");
+    return;
+  }
+  try {
+    const res = await globalThis.Notification.requestPermission();
+    if (res === "granted") {
+      localStorage.setItem(BROWSER_NOTIF_KEY, "1");
+      showToast("เปิดการแจ้งเตือนเบราว์เซอร์แล้ว");
+    } else {
+      localStorage.setItem(BROWSER_NOTIF_KEY, "0");
+    }
+  } catch { /* ignore */ }
+  syncBrowserNotifUi();
+}
+
+function fireBrowserNotification(notif) {
+  if (!notif || !isBrowserNotifEnabled()) return;
+  try {
+    new globalThis.Notification(notif.title || "SYDEAR Agent", {
+      body: notif.body || "",
+      tag: notif.id || undefined,
+    });
+  } catch { /* ignore unsupported environments */ }
+}
+
+function updateNotifBadge() {
+  if (!notifBadgeEl) return;
+  if (unreadNotifCount > 0) {
+    notifBadgeEl.textContent = unreadNotifCount > 99 ? "99+" : String(unreadNotifCount);
+    notifBadgeEl.hidden = false;
+  } else {
+    notifBadgeEl.textContent = "0";
+    notifBadgeEl.hidden = true;
+  }
+}
+
+function renderNotifications() {
+  updateNotifBadge();
+  syncBrowserNotifUi();
+  if (!notifListEl) return;
+  notifListEl.replaceChildren();
+  if (!userNotifications.length) {
+    const empty = document.createElement("div");
+    empty.className = "notif-empty";
+    empty.textContent = "ยังไม่มีการแจ้งเตือน";
+    notifListEl.append(empty);
+    return;
+  }
+  for (const n of userNotifications) {
+    const item = document.createElement("div");
+    item.className = "notif-item" + (n.read_at ? "" : " unread");
+    const dot = document.createElement("span");
+    dot.className = "notif-dot";
+    const body = document.createElement("div");
+    body.className = "notif-body";
+    const title = document.createElement("div");
+    title.className = "notif-title";
+    title.textContent = n.title || "การแจ้งเตือน";
+    body.append(title);
+    if (n.body) {
+      const prev = document.createElement("div");
+      prev.className = "notif-preview";
+      prev.textContent = n.body;
+      body.append(prev);
+    }
+    const time = document.createElement("div");
+    time.className = "notif-time";
+    time.textContent = formatNotifBangkokTime(n.created_at);
+    body.append(time);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "notif-del";
+    del.textContent = "ลบ";
+    del.setAttribute("aria-label", "ลบการแจ้งเตือน");
+    del.onclick = async e => {
+      e.stopPropagation();
+      try {
+        const res = await coreClient.deleteNotification(n.id);
+        userNotifications = userNotifications.filter(x => x.id !== n.id);
+        if (typeof res?.unread_count === "number") unreadNotifCount = res.unread_count;
+        renderNotifications();
+      } catch { /* ignore */ }
+    };
+    item.onclick = async () => {
+      if (n.read_at) return;
+      try {
+        const res = await coreClient.markNotificationsRead({ id: n.id });
+        n.read_at = Date.now();
+        if (typeof res?.unread_count === "number") unreadNotifCount = res.unread_count;
+        renderNotifications();
+      } catch { /* ignore */ }
+    };
+    item.append(dot, body, del);
+    notifListEl.append(item);
+  }
+}
+
+async function loadNotifications({ notifyNew = false } = {}) {
+  if (!coreSyncActive()) return;
+  try {
+    const data = await coreClient.listNotifications({ limit: 50 });
+    const list = Array.isArray(data?.notifications) ? data.notifications : [];
+    const fresh = [];
+    for (const n of list) {
+      if (!seenNotifIds.has(n.id)) {
+        seenNotifIds.add(n.id);
+        if (notifyNew && !n.read_at) fresh.push(n);
+      }
+    }
+    userNotifications = list;
+    unreadNotifCount = Number(data?.unread_count || 0);
+    renderNotifications();
+    for (const n of fresh) fireBrowserNotification(n);
+  } catch { /* ignore transient poll failure */ }
+}
+
+function handleIncomingNotification(notif) {
+  if (!notif || !notif.id) return;
+  const isNew = !seenNotifIds.has(notif.id);
+  seenNotifIds.add(notif.id);
+  userNotifications = [notif, ...userNotifications.filter(x => x.id !== notif.id)].slice(0, 50);
+  if (isNew && !notif.read_at) {
+    unreadNotifCount += 1;
+    fireBrowserNotification(notif);
+  }
+  renderNotifications();
+}
+
+function startNotificationPolling() {
+  if (notifPollTimer) return;
+  notifPollTimer = setInterval(() => {
+    if (coreSyncActive()) loadNotifications({ notifyNew: true }).catch(() => {});
+  }, 45_000);
+}
+
+function connectNotificationStream() {
+  if (!coreSyncActive() || typeof globalThis.EventSource !== "function") {
+    startNotificationPolling();
+    return;
+  }
+  if (notifEventSource) return;
+  try {
+    const es = new globalThis.EventSource("/api/notifications/stream");
+    notifEventSource = es;
+    es.addEventListener("ready", ev => {
+      try {
+        const d = JSON.parse(ev.data || "{}");
+        if (typeof d.unread_count === "number") {
+          unreadNotifCount = d.unread_count;
+          updateNotifBadge();
+        }
+      } catch { /* ignore */ }
+    });
+    es.addEventListener("notification", ev => {
+      try {
+        const notif = JSON.parse(ev.data || "{}");
+        handleIncomingNotification(notif);
+      } catch { /* ignore */ }
+    });
+    es.onerror = () => {
+      startNotificationPolling();
+    };
+  } catch {
+    startNotificationPolling();
+  }
+}
+
+function initNotifications() {
+  if (notifInitialized || !coreSyncActive()) return;
+  notifInitialized = true;
+  syncBrowserNotifUi();
+  loadNotifications({ notifyNew: false }).catch(() => {});
+  connectNotificationStream();
+}
+
+function setNotifPanelOpen(open) {
+  if (!notifPanelEl) return;
+  notifPanelEl.hidden = !open;
+  notifBtnEl?.setAttribute?.("aria-expanded", String(Boolean(open)));
+  if (open && coreSyncActive()) loadNotifications({ notifyNew: false }).catch(() => {});
+}
+
+notifBtnEl?.addEventListener?.("click", e => {
+  e.stopPropagation();
+  setNotifPanelOpen(Boolean(notifPanelEl?.hidden));
+});
+notifCloseEl?.addEventListener?.("click", () => setNotifPanelOpen(false));
+notifMarkAllEl?.addEventListener?.("click", async () => {
+  if (!coreSyncActive()) return;
+  try {
+    const res = await coreClient.markNotificationsRead({ all: true });
+    const nowTs = Date.now();
+    for (const n of userNotifications) if (!n.read_at) n.read_at = nowTs;
+    unreadNotifCount = Number(res?.unread_count || 0);
+    renderNotifications();
+  } catch { /* ignore */ }
+});
+notifBrowserBtnEl?.addEventListener?.("click", () => toggleBrowserNotifications());
+settingsBrowserNotifBtnEl?.addEventListener?.("click", () => toggleBrowserNotifications());
+document?.addEventListener?.("click", e => {
+  if (!notifPanelEl || notifPanelEl.hidden) return;
+  if (notifPanelEl.contains?.(e.target) || notifBtnEl?.contains?.(e.target)) return;
+  setNotifPanelOpen(false);
+});
+syncBrowserNotifUi();
 
 // Auto-update: reload once when the server reports a newer build (never mid-stream or mid-draft).
 const UPDATE_MIN_GAP_MS = 15_000;

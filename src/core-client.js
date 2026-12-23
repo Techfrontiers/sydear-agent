@@ -352,6 +352,46 @@ export function createCoreClient({
       if (!res.ok) throw new Error(data.error || "โหลดประวัติการทำงานไม่สำเร็จ");
       return data;
     },
+    async listFiles() {
+      const { res, data } = await request("/api/files");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการไฟล์ไม่สำเร็จ");
+      return data;
+    },
+    async saveFile(payload) {
+      const { res, data } = await request("/api/files", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "บันทึกไฟล์ไม่สำเร็จ");
+      return data;
+    },
+    async getFile(id) {
+      const { res, data } = await request("/api/files/" + encodeURIComponent(id));
+      if (!res.ok) throw new Error(data.error || "อ่านไฟล์ไม่สำเร็จ");
+      return data;
+    },
+    async deleteFile(id) {
+      const { res, data } = await request("/api/files/" + encodeURIComponent(id), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบไฟล์ไม่สำเร็จ");
+      return data;
+    },
+    async listNotifications({ unreadOnly = false, limit = 50 } = {}) {
+      const qs = new URLSearchParams();
+      if (unreadOnly) qs.set("unread_only", "1");
+      if (limit) qs.set("limit", String(limit));
+      const { res, data } = await request("/api/notifications?" + qs.toString());
+      if (!res.ok) throw new Error(data.error || "โหลดการแจ้งเตือนไม่สำเร็จ");
+      return data;
+    },
+    async markNotificationsRead({ id = null, all = false } = {}) {
+      const { res, data } = await request("/api/notifications/read", {
+        method: "POST", body: all ? { all: true } : { id },
+      });
+      if (!res.ok) throw new Error(data.error || "อัปเดตสถานะการแจ้งเตือนไม่สำเร็จ");
+      return data;
+    },
+    async deleteNotification(id) {
+      const { res, data } = await request("/api/notifications/" + encodeURIComponent(id), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบการแจ้งเตือนไม่สำเร็จ");
+      return data;
+    },
   };
 }
 

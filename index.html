@@ -906,14 +906,22 @@
     <div><span class="pill" id="advancedState" role="status">ใช้ SYDEAR Gateway ตามค่าเริ่มต้น</span></div>
   </div></details>
 
-  <details class="card core-only" id="filesPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span class="ttl">ไฟล์ของฉัน<small>พื้นที่เก็บไฟล์และดาวน์โหลด</small></span></summary>
+  <details class="card core-only" id="filesPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></span><span class="ttl">ไฟล์ของฉันและตัวอย่างเว็บ<small>ไฟล์หมดอายุใน 1 ชม. · ตัวอย่างเว็บ 3 วัน</small></span></summary>
   <div class="card-body">
-    <p>ไฟล์ที่ผู้ช่วย AI สร้างหรือบันทึกไว้สำหรับบัญชีของท่าน สามารถดาวน์โหลดหรือลบได้จากที่นี่ (สูงสุด 2 MB ต่อไฟล์ · รวมไม่เกิน 25 MB)</p>
+    <p>ไฟล์ที่ผู้ช่วย AI สร้างหรือบันทึกไว้สำหรับบัญชีของท่าน (สูงสุด 2 MB ต่อไฟล์ · รวมไม่เกิน 25 MB) <strong>ไฟล์จะถูกลบอัตโนมัติภายใน 1 ชั่วโมง กรุณาดาวน์โหลดเก็บไว้</strong></p>
     <div class="row">
       <button class="ghost" id="refreshFilesBtn" type="button">รีเฟรชรายการไฟล์</button>
     </div>
     <p id="filesStatus" role="status"></p>
     <div id="filesList" style="display:grid;gap:8px"></div>
+    <hr style="border:0;border-top:1px solid var(--hairline);margin:14px 0">
+    <h3 style="margin:0 0 6px;font-size:14.5px">ตัวอย่างเว็บ (Artifact)</h3>
+    <p style="margin-top:0">ตัวอย่างเว็บไซต์แบบโต้ตอบที่เผยแพร่บนโดเมนแยกต่างหาก มีอายุการใช้งาน 3 วันและจะถูกลบอัตโนมัติ (สูงสุด 20 รายการ)</p>
+    <div class="row">
+      <button class="ghost" id="refreshArtifactsBtn" type="button">รีเฟรชตัวอย่างเว็บ</button>
+    </div>
+    <p id="artifactsStatus" role="status"></p>
+    <div id="artifactsList" style="display:grid;gap:8px"></div>
   </div></details>
 
   <details class="card core-only" id="notificationsPanel"><summary><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span><span class="ttl">การแจ้งเตือนเบราว์เซอร์<small>แจ้งเตือนเมื่อมีงานตั้งเวลาหรืองานเบื้องหลังเสร็จสิ้น</small></span></summary>

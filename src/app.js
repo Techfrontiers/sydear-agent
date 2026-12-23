@@ -31,6 +31,7 @@ import { registerWebTools } from "./web-tools.js";
 import { registerSelfManagementTools } from "./self-tools.js";
 import { registerLocationTool } from "./location-tools.js";
 import { formatFileSize, registerFileTools } from "./file-tools.js";
+import { formatRemainingTtl, registerArtifactTools } from "./artifact-tools.js";
 import { createVoiceController, SPEAK_LABEL } from "./voice.js";
 import { filterSessions, formatSessionMarkdown, safeExportFilename } from "./chat-export.js";
 import {
@@ -120,7 +121,10 @@ $("toggleSettings").addEventListener("click", async () => {
   $("settings").classList.toggle("open");
   if ($("settings").classList.contains("open")) {
     await inspectMemoryPreview();
-    if (coreSyncActive()) loadFiles().catch(() => {});
+    if (coreSyncActive()) {
+      loadFiles().catch(() => {});
+      loadArtifacts().catch(() => {});
+    }
   }
 });
 $("saveKey").addEventListener("click", async () => {
@@ -1000,6 +1004,7 @@ function renderStoredHistory(messages) {
       if (message.content) {
         const el = addMessage("assistant", message.content);
         if (Array.isArray(message.files) && message.files.length) attachDownloadFilesToBubble(el, message.files);
+        if (Array.isArray(message.artifacts) && message.artifacts.length) attachArtifactsToBubble(el, message.artifacts);
       }
       for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : [])
         toolCards.push({ callId: call?.id, el: addMessage("assistant", TOOL_PREFIX + (call?.function?.name || "tool")) });
@@ -1044,6 +1049,7 @@ async function restoreActiveSession() {
     loadConnectors().catch(() => {});
     loadDrafts().catch(() => {});
     loadFiles().catch(() => {});
+    loadArtifacts().catch(() => {});
     initNotifications();
   }
   if (!persistOn()) return;
@@ -1258,6 +1264,22 @@ $("composer").onsubmit = async e => {
       },
       onFileDeleted: () => { loadFiles().catch(() => {}); },
     } : {});
+    const turnArtifacts = [];
+    // Hosted Web Artifacts: artifact_publish (auto-approved), artifact_list (readOnly), artifact_delete (confirmation)
+    registerArtifactTools(registry, coreSyncActive() ? {
+      listArtifacts: () => coreClient.listArtifacts(),
+      publishArtifact: payload => coreClient.createArtifact(payload),
+      deleteArtifact: id => coreClient.deleteArtifact(id),
+      onArtifactCreated: artifact => {
+        if (artifact && artifact.id) {
+          const idx = turnArtifacts.findIndex(a => a.id === artifact.id);
+          if (idx >= 0) turnArtifacts[idx] = artifact;
+          else turnArtifacts.push(artifact);
+        }
+        loadArtifacts().catch(() => {});
+      },
+      onArtifactDeleted: () => { loadArtifacts().catch(() => {}); },
+    } : {});
     // get_location: ขอตำแหน่งจากเบราว์เซอร์ (เบราว์เซอร์ถามสิทธิ์เอง) แล้วแปลงเป็นชื่อพื้นที่ผ่าน Core เมื่อเข้าสู่ระบบ
     registerLocationTool(registry, coreSyncActive() ? {
       reverseGeocode: (lat, lng, signal) => coreClient.reverseGeocode(lat, lng, signal),
@@ -1386,6 +1408,7 @@ $("composer").onsubmit = async e => {
           else {
             renderAssistant(bubble, answer);
             if (turnFiles.length) attachDownloadFilesToBubble(bubble, turnFiles);
+            if (turnArtifacts.length) attachArtifactsToBubble(bubble, turnArtifacts);
             addAssistantFooter(bubble, Number.isFinite(result.usage?.total_tokens)
               ? model + " · " + result.usage.total_tokens + " tokens" : model);
           }
@@ -1425,12 +1448,19 @@ $("composer").onsubmit = async e => {
     }
     const result = await approval.dispatched;
     void result;
-    if (turnFiles.length) {
+    if (turnFiles.length || turnArtifacts.length) {
       for (let i = history.length - 1; i >= historyBefore; i--) {
         if (history[i]?.role === "assistant" && history[i]?.content) {
-          history[i].files = turnFiles.map(f => ({
-            id: f.id, name: f.name, size_bytes: f.size_bytes, download_url: f.download_url,
-          }));
+          if (turnFiles.length) {
+            history[i].files = turnFiles.map(f => ({
+              id: f.id, name: f.name, size_bytes: f.size_bytes, expires_at: f.expires_at, download_url: f.download_url,
+            }));
+          }
+          if (turnArtifacts.length) {
+            history[i].artifacts = turnArtifacts.map(a => ({
+              id: a.id, title: a.title, url: a.url, size_bytes: a.size_bytes, expires_at: a.expires_at,
+            }));
+          }
           break;
         }
       }
@@ -3407,7 +3437,8 @@ function attachDownloadFilesToBubble(bubble, files) {
     nameEl.title = file.name || "";
     const sizeEl = document.createElement("span");
     sizeEl.className = "chip-fsize";
-    sizeEl.textContent = formatFileSize(file.size_bytes);
+    const ttlTxt = file.expires_at ? formatRemainingTtl(file.expires_at) : "หมดอายุใน 1 ชม.";
+    sizeEl.textContent = formatFileSize(file.size_bytes) + (ttlTxt ? " · " + ttlTxt : "");
     const safeUrl = (u, id) => {
       const s = String(u || "");
       if (s.startsWith("/api/files/") || /^https:\/\//i.test(s)) return s;
@@ -3442,7 +3473,8 @@ function renderFiles() {
     nameEl.textContent = file.name;
     const subEl = document.createElement("div");
     subEl.className = "file-item-sub";
-    subEl.textContent = formatFileSize(file.size_bytes) + (file.updated_at ? " · " + formatNotifBangkokTime(file.updated_at) : "");
+    const fileTtl = file.expires_at ? formatRemainingTtl(file.expires_at) : "หมดอายุใน 1 ชม.";
+    subEl.textContent = formatFileSize(file.size_bytes) + (fileTtl ? " · " + fileTtl : "") + (file.updated_at ? " · " + formatNotifBangkokTime(file.updated_at) : "");
     meta.append(nameEl, subEl);
     const actions = document.createElement("div");
     actions.className = "file-item-actions";
@@ -3498,6 +3530,138 @@ async function loadFiles() {
 refreshFilesBtn?.addEventListener?.("click", () => {
   setFilesStatus("");
   loadFiles().catch(() => {});
+});
+
+// ---------- Per-User Hosted Web Artifacts UI ----------
+let userArtifacts = [];
+const artifactsListEl = $("artifactsList");
+const artifactsStatusEl = $("artifactsStatus");
+const refreshArtifactsBtn = $("refreshArtifactsBtn");
+
+function setArtifactsStatus(text) {
+  if (artifactsStatusEl) artifactsStatusEl.textContent = text || "";
+}
+
+function safeArtifactUrl(raw) {
+  const s = String(raw || "").trim();
+  return /^https:\/\//i.test(s) ? s : "";
+}
+
+function attachArtifactsToBubble(bubble, artifacts) {
+  if (!bubble || !Array.isArray(artifacts) || !artifacts.length) return;
+  if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+  const existing = bubble.querySelector?.(".msg-artifacts");
+  if (existing) existing.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "msg-download-files msg-artifacts";
+  for (const item of artifacts) {
+    if (!item || !item.id) continue;
+    const href = safeArtifactUrl(item.url);
+    const chip = document.createElement("div");
+    chip.className = "msg-download-chip";
+    const icon = document.createElement("span");
+    icon.textContent = "🌐";
+    icon.setAttribute("aria-hidden", "true");
+    const titleEl = document.createElement("span");
+    titleEl.className = "chip-fname";
+    titleEl.textContent = item.title || "ตัวอย่างเว็บ";
+    titleEl.title = item.title || "";
+    const ttlEl = document.createElement("span");
+    ttlEl.className = "chip-fsize";
+    const rem = item.expires_at ? formatRemainingTtl(item.expires_at) : "อายุ 3 วัน";
+    ttlEl.textContent = rem || "อายุ 3 วัน";
+    chip.append(icon, titleEl, ttlEl);
+    if (href) {
+      const link = document.createElement("a");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "เปิดดูตัวอย่าง";
+      chip.append(link);
+    }
+    wrap.append(chip);
+  }
+  if (wrap.childNodes.length) bubble.append(wrap);
+}
+
+function renderArtifacts() {
+  if (!artifactsListEl) return;
+  artifactsListEl.replaceChildren();
+  if (!userArtifacts.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "ยังไม่มีตัวอย่างเว็บที่เผยแพร่ไว้";
+    artifactsListEl.append(empty);
+    return;
+  }
+  for (const item of userArtifacts) {
+    const row = document.createElement("div");
+    row.className = "file-item";
+    const meta = document.createElement("div");
+    meta.className = "file-item-meta";
+    const nameEl = document.createElement("div");
+    nameEl.className = "file-item-name";
+    nameEl.textContent = item.title || "ตัวอย่างเว็บ";
+    const subEl = document.createElement("div");
+    subEl.className = "file-item-sub";
+    const rem = item.expires_at ? formatRemainingTtl(item.expires_at) : "อายุ 3 วัน";
+    subEl.textContent = formatFileSize(item.size_bytes) + (rem ? " · " + rem : "") + (item.created_at ? " · " + formatNotifBangkokTime(item.created_at) : "");
+    meta.append(nameEl, subEl);
+    const actions = document.createElement("div");
+    actions.className = "file-item-actions";
+    const href = safeArtifactUrl(item.url);
+    if (href) {
+      const openLink = document.createElement("a");
+      openLink.className = "file-dl-link";
+      openLink.href = href;
+      openLink.target = "_blank";
+      openLink.rel = "noopener noreferrer";
+      openLink.textContent = "เปิดดู";
+      actions.append(openLink);
+    }
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "ghost";
+    del.textContent = "ลบ";
+    del.onclick = async () => {
+      const ok = await confirmDialog({
+        title: "ลบตัวอย่างเว็บนี้หรือไม่?",
+        text: item.title || item.id,
+        icon: "warning",
+        confirmText: "ลบตัวอย่างเว็บ",
+        danger: true,
+      });
+      if (!ok) return;
+      del.disabled = true;
+      try {
+        await coreClient.deleteArtifact(item.id);
+        setArtifactsStatus("ลบตัวอย่างเว็บเรียบร้อยแล้ว");
+        await loadArtifacts();
+      } catch (err) {
+        setArtifactsStatus(err?.message || "ลบตัวอย่างเว็บไม่สำเร็จ");
+      } finally {
+        del.disabled = false;
+      }
+    };
+    actions.append(del);
+    row.append(meta, actions);
+    artifactsListEl.append(row);
+  }
+}
+
+async function loadArtifacts() {
+  if (!coreSyncActive()) return;
+  try {
+    const data = await coreClient.listArtifacts();
+    userArtifacts = Array.isArray(data?.artifacts) ? data.artifacts : [];
+    renderArtifacts();
+  } catch (err) {
+    setArtifactsStatus(err?.message || "โหลดรายการตัวอย่างเว็บไม่สำเร็จ");
+  }
+}
+
+refreshArtifactsBtn?.addEventListener?.("click", () => {
+  setArtifactsStatus("");
+  loadArtifacts().catch(() => {});
 });
 
 // ---------- Notification Center (In-App + Browser Notifications + SSE) ----------

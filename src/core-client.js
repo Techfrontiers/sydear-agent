@@ -372,6 +372,21 @@ export function createCoreClient({
       if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบไฟล์ไม่สำเร็จ");
       return data;
     },
+    async listArtifacts() {
+      const { res, data } = await request("/api/artifacts");
+      if (!res.ok) throw new Error(data.error || "โหลดรายการตัวอย่างเว็บไม่สำเร็จ");
+      return data;
+    },
+    async createArtifact(payload) {
+      const { res, data } = await request("/api/artifacts", { method: "POST", body: payload });
+      if (!res.ok) throw new Error(data.error || "เผยแพร่ตัวอย่างเว็บไม่สำเร็จ");
+      return data;
+    },
+    async deleteArtifact(id) {
+      const { res, data } = await request("/api/artifacts/" + encodeURIComponent(id), { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error(data.error || "ลบตัวอย่างเว็บไม่สำเร็จ");
+      return data;
+    },
     async listNotifications({ unreadOnly = false, limit = 50 } = {}) {
       const qs = new URLSearchParams();
       if (unreadOnly) qs.set("unread_only", "1");

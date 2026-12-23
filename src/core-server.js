@@ -123,6 +123,7 @@ async function readBody(req, limit = 1_000_000) {
 // proxy accepts up to 8 MB (nginx in front allows 10 MB).
 export const CHAT_BODY_LIMIT = 8_000_000;
 export const FILE_BODY_LIMIT = 4_000_000;
+export const ARTIFACT_BODY_LIMIT = 1_000_000;
 
 async function readJson(req, limit) {
   const raw = await readBody(req, limit);
@@ -218,6 +219,11 @@ export async function createCoreRuntime({
   geocodeFetchImpl,
   webLookup,
   webRateLimit = 30,
+  fileTtlMs,
+  artifactTtlMs,
+  artifactBaseUrl: artifactBaseUrlOption,
+  sweepIntervalMs = 5 * 60 * 1000,
+  storeNow,
   buildVersion: buildVersionOption,
 } = {}) {
   const buildVersion = String(buildVersionOption || computeBuildVersion(root));
@@ -226,10 +232,35 @@ export async function createCoreRuntime({
   const gatewayBase = env.SYDEAR_GATEWAY_INTERNAL_URL || "http://127.0.0.1:28080";
   const instaboxBaseUrl = env.SYDEAR_INSTABOX_BASE_URL || undefined;
   const masterKey = loadMasterKey({ env, authMode, keyPath, log });
+  const artifactBaseUrl = String(artifactBaseUrlOption ?? env.SYDEAR_ARTIFACT_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  let artifactHost = "";
+  if (artifactBaseUrl) {
+    try { artifactHost = new URL(artifactBaseUrl).hostname.toLowerCase(); }
+    catch { artifactHost = ""; }
+  }
   const store = createCoreStore({
     dbPath: dbPath || env.SYDEAR_CORE_DB_PATH || "./data/sydear-core.db",
     masterKey,
+    ...(fileTtlMs !== undefined ? { fileTtlMs } : {}),
+    ...(artifactTtlMs !== undefined ? { artifactTtlMs } : {}),
+    ...(typeof storeNow === "function" ? { now: storeNow } : {}),
   });
+  function withArtifactUrl(meta) {
+    if (!meta) return null;
+    return {
+      ...meta,
+      url: artifactBaseUrl ? `${artifactBaseUrl}/p/${encodeURIComponent(meta.id)}` : "",
+    };
+  }
+  const sweepTimer = sweepIntervalMs > 0
+    ? setInterval(() => {
+        try {
+          store.purgeExpiredFiles();
+          store.purgeExpiredArtifacts();
+        } catch { /* non-fatal */ }
+      }, sweepIntervalMs)
+    : null;
+  sweepTimer?.unref?.();
 
 
   // Per-user SSE notification streams (in-memory hub, cleaned up on close).
@@ -284,6 +315,11 @@ export async function createCoreRuntime({
       writeFile: payload => store.saveFile(userId, payload),
       deleteFile: id => store.deleteFile(userId, id),
       downloadBaseUrl: AGENT_PLATFORM_URL,
+    }),
+    getArtifactTools: userId => ({
+      listArtifacts: () => store.listArtifacts(userId).map(withArtifactUrl),
+      publishArtifact: payload => withArtifactUrl(store.createArtifact(userId, payload)),
+      deleteArtifact: id => store.deleteArtifact(userId, id),
     }),
     fetchImpl,
     instaboxBaseUrl,
@@ -1105,7 +1141,8 @@ export async function createCoreRuntime({
         try { fileId = decodeURIComponent(fileDownloadMatch[1]); }
         catch { return sendJson(res, 400, { error: "รหัสไฟล์ไม่ถูกต้อง" }); }
         const file = store.getFileRaw(userId, fileId);
-        if (!file) return sendJson(res, 404, { error: "not_found" });
+        if (!file) return sendJson(res, 404, { error: "ไม่พบไฟล์ หรือไฟล์หมดอายุและถูกลบอัตโนมัติแล้ว" });
+        if (file.expired) return sendJson(res, 410, { error: "ไฟล์นี้หมดอายุและถูกลบอัตโนมัติแล้ว" });
         res.writeHead(200, {
           "Content-Type": file.mime_type,
           "Content-Disposition": contentDispositionAttachment(file.name),
@@ -1132,6 +1169,26 @@ export async function createCoreRuntime({
           return sendJson(res, 200, { ok: true, deleted: true });
         }
         return sendJson(res, 405, { error: "method_not_allowed" });
+      }
+
+      // ---------- Per-User Hosted Web Artifacts (3-day auto-TTL) ----------
+      if (path === "/api/artifacts" && method === "GET") {
+        return sendJson(res, 200, { artifacts: store.listArtifacts(userId).map(withArtifactUrl) });
+      }
+      if (path === "/api/artifacts" && method === "POST") {
+        const body = await readJson(req, ARTIFACT_BODY_LIMIT);
+        const artifact = withArtifactUrl(store.createArtifact(userId, body));
+        return sendJson(res, 201, { artifact, ...artifact });
+      }
+      const artifactMatch = path.match(/^\/api\/artifacts\/([^/]+)$/);
+      if (artifactMatch) {
+        if (method !== "DELETE") return sendJson(res, 405, { error: "method_not_allowed" });
+        let artifactId;
+        try { artifactId = decodeURIComponent(artifactMatch[1]); }
+        catch { return sendJson(res, 400, { error: "รหัสตัวอย่างเว็บไม่ถูกต้อง" }); }
+        const result = store.deleteArtifact(userId, artifactId);
+        if (!result.deleted) return sendJson(res, 404, { error: "not_found" });
+        return sendJson(res, 200, { ok: true, deleted: true });
       }
 
       // ---------- Per-User Notifications + SSE Stream ----------
@@ -1203,9 +1260,73 @@ export async function createCoreRuntime({
     }
   }
 
+  const ARTIFACT_CSP =
+    "default-src 'self' 'unsafe-inline' 'unsafe-eval' https: data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'";
+
+  function minimalArtifactPage(title, heading, body) {
+    return `<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${title}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}.card{max-width:460px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06)}h1{margin:0 0 8px;font-size:18px}p{margin:0;color:#475569;font-size:14px;line-height:1.6}</style></head><body><div class="card"><h1>${heading}</h1><p>${body}</p></div></body></html>`;
+  }
+
+  function handleArtifactHost(req, res, url) {
+    const method = (req.method || "GET").toUpperCase();
+    const baseHeaders = {
+      "Content-Type": "text/html; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Robots-Tag": "noindex, nofollow",
+      "X-Frame-Options": "DENY",
+    };
+    if (method !== "GET" && method !== "HEAD") {
+      res.writeHead(404, { ...baseHeaders, "Cache-Control": "no-store" });
+      return res.end(minimalArtifactPage("ไม่พบหน้านี้", "404 — ไม่พบหน้านี้", "พื้นที่นี้ใช้สำหรับแสดงตัวอย่างเว็บชั่วคราวเท่านั้น"));
+    }
+    if (url.pathname === "/" || url.pathname === "") {
+      const html = minimalArtifactPage(
+        "พื้นที่แสดงตัวอย่างเว็บชั่วคราว (Artifact)",
+        "พื้นที่แสดงตัวอย่างเว็บชั่วคราว (Artifact)",
+        "โดเมนนี้ใช้สำหรับแสดงตัวอย่างเว็บไซต์ที่สร้างชั่วคราวเท่านั้น โดยแต่ละตัวอย่างมีอายุการใช้งาน 3 วันและจะถูกลบอัตโนมัติ",
+      );
+      res.writeHead(200, { ...baseHeaders, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'", "Cache-Control": "public, max-age=300" });
+      return res.end(method === "HEAD" ? undefined : html);
+    }
+    const match = url.pathname.match(/^\/p\/([A-Za-z0-9_-]{8,64})$/);
+    if (match) {
+      const artifact = store.getPublicArtifact(match[1]);
+      if (!artifact) {
+        const html = minimalArtifactPage(
+          "ไม่พบตัวอย่างเว็บ",
+          "ไม่พบตัวอย่างเว็บนี้",
+          "ไม่พบตัวอย่างเว็บนี้ หรือหมดอายุครบ 3 วันและถูกลบอัตโนมัติแล้ว",
+        );
+        res.writeHead(404, { ...baseHeaders, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'", "Cache-Control": "no-store" });
+        return res.end(method === "HEAD" ? undefined : html);
+      }
+      const buf = Buffer.from(artifact.html_content, "utf8");
+      res.writeHead(200, {
+        ...baseHeaders,
+        "Content-Security-Policy": ARTIFACT_CSP,
+        "Cache-Control": "public, max-age=60",
+        "Content-Length": String(buf.length),
+      });
+      return res.end(method === "HEAD" ? undefined : buf);
+    }
+    // Block ALL other paths (including /api/*, /src/*, etc.) on the isolated artifact domain.
+    res.writeHead(404, { ...baseHeaders, "Cache-Control": "no-store" });
+    return res.end(method === "HEAD" ? undefined : minimalArtifactPage("ไม่พบหน้านี้", "404 — ไม่พบหน้านี้", "ไม่พบเส้นทางที่ร้องขอ"));
+  }
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url || "/", "http://127.0.0.1");
+      const incomingHost = requestHost(req).replace(/:\d+$/, "").toLowerCase();
+      if (artifactHost && incomingHost === artifactHost) {
+        return handleArtifactHost(req, res, url);
+      }
+      // Never serve live artifact HTML on the main Agent host.
+      if (url.pathname === "/p" || url.pathname.startsWith("/p/")) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS, "Cache-Control": "no-store" });
+        return res.end("Not Found");
+      }
       if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
       return await serveStatic(req, res, url.pathname);
     } catch (err) {
@@ -1219,6 +1340,7 @@ export async function createCoreRuntime({
   if (startRoutines) routines.start();
 
   async function close() {
+    if (sweepTimer) clearInterval(sweepTimer);
     closeNotificationStreams();
     routines.stop();
     await jobs.shutdown();

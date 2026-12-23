@@ -21,6 +21,7 @@ export function createTelegramManager({
   getIdentity = null,
   getSelfTools = null,
   getFileTools = null,
+  getArtifactTools = null,
   log = console,
 } = {}) {
   const bots = new Map();
@@ -108,6 +109,7 @@ export function createTelegramManager({
         getIdentity: getIdentity ? () => getIdentity(id) : undefined,
         selfTools: getSelfTools ? getSelfTools(id) : undefined,
         fileTools: getFileTools ? getFileTools(id) : undefined,
+        artifactTools: getArtifactTools ? getArtifactTools(id) : undefined,
       });
     } catch (err) {
       const lastError = redactSecrets(err?.message || "เริ่มบอท Telegram ไม่สำเร็จ", extras);

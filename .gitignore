@@ -5,7 +5,7 @@
 *.db
 *.db-wal
 *.db-shm
-data/
+/data/
 node_modules/
 .DS_Store
 android/.gradle/

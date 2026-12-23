@@ -56,6 +56,40 @@ data class IdentityInfo(
 data class SettingsInfo(
     val model: String,
     val turnBudgetTokens: Int,
+    val computeProvider: String = "none",
+    val instaboxMachineId: String = "",
+    val instaboxMachineName: String = "",
+    val telegramOwnerId: String = "",
+    val telegramEnabled: Boolean = false,
+    val hasSydearKey: Boolean = false,
+    val sydearKeyMask: String = "",
+    val hasInstaboxKey: Boolean = false,
+    val instaboxKeyMask: String = "",
+    val hasTelegramToken: Boolean = false,
+    val telegramTokenMask: String = "",
+    val telegramState: String = "",
+)
+
+data class VaultItem(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val hint: String,
+)
+
+data class ArtifactItem(
+    val id: String,
+    val title: String,
+    val url: String,
+    val expiresAt: Long,
+)
+
+data class NamedItem(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val enabled: Boolean = true,
+    val extra: String = "",
 )
 
 data class AccountStatus(

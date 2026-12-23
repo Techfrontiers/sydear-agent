@@ -12,6 +12,7 @@ import {
 } from "../src/compute.js";
 import "../src/compute-instabox.js";
 import { normalizeAgentName, telegramSystemPrompt } from "../src/identity.js";
+import { registerSelfManagementTools } from "../src/self-tools.js";
 
 export function createBot(env, request = fetch, chat = streamChat, store = null, options = {}) {
   const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_OWNER_ID: owner,
@@ -41,6 +42,7 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
   const registry = new ToolRegistry();
   registerClock(registry);
   registerComputeTools(registry, compute, { timeoutMs: timeouts.toolMs });
+  if (options.selfTools) registerSelfManagementTools(registry, options.selfTools);
   const history = [];
   let offset = 0;
   // Opt-in persistence: SYDEAR_PERSIST_HISTORY=1 with an injected store
@@ -147,10 +149,11 @@ export function createBot(env, request = fetch, chat = streamChat, store = null,
   }
   async function approveTelegram(name, args, descriptor, sendNotice) {
     if (name === "local_clock" || descriptor?.kind === "local") return true;
-    if (descriptor?.kind === "compute" && descriptor.readOnly) return true;
-    if (descriptor?.kind === "compute") {
+    if ((descriptor?.kind === "compute" || descriptor?.kind === "self") && descriptor.readOnly) return true;
+    if (descriptor?.kind === "compute" || descriptor?.kind === "self") {
       const pending = new Promise(resolve => { approvalWaiter = resolve; });
-      await sendNotice("ขออนุมัติงานบนเครื่อง\nเครื่องมือ: " + name + "\n" + args +
+      const header = descriptor.kind === "self" ? "ขออนุมัติการจัดการบัญชี" : "ขออนุมัติงานบนเครื่อง";
+      await sendNotice(header + "\nเครื่องมือ: " + name + "\n" + args +
         "\nตอบ อนุมัติ หรือ ปฏิเสธ");
       await drainApprovalUpdates();
       return pending;

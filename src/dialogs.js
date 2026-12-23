@@ -10,10 +10,38 @@ const COMPUTE_TITLES = {
   compute_screenshot: "อนุญาตให้จับภาพหน้าจอเครื่องทำงาน?",
 };
 
+const SELF_COPY = {
+  routine_create: {
+    title: "อนุญาตให้สร้างงานตั้งเวลา?",
+    text: "ผู้ช่วย AI ต้องการสร้างงานตั้งเวลาอัตโนมัติในบัญชีของท่าน",
+  },
+  routine_toggle: {
+    title: "อนุญาตให้เปลี่ยนสถานะงานตั้งเวลา?",
+    text: "ผู้ช่วย AI ต้องการเปิดหรือปิดงานตั้งเวลาในบัญชีของท่าน",
+  },
+  routine_delete: {
+    title: "อนุญาตให้ลบงานตั้งเวลา?",
+    text: "ผู้ช่วย AI ต้องการลบงานตั้งเวลาออกจากบัญชีของท่าน",
+  },
+  skill_save: {
+    title: "อนุญาตให้บันทึกทักษะ?",
+    text: "ผู้ช่วย AI ต้องการบันทึกหรือปรับปรุงทักษะในคลังทักษะของท่าน",
+  },
+  skill_delete: {
+    title: "อนุญาตให้ลบทักษะ?",
+    text: "ผู้ช่วย AI ต้องการลบทักษะออกจากคลังทักษะของท่าน",
+  },
+  job_start: {
+    title: "อนุญาตให้เริ่มงานเบื้องหลัง?",
+    text: "ผู้ช่วย AI ต้องการเริ่มงานเบื้องหลังในบัญชีของท่าน",
+  },
+};
+
 // Scope used for "อนุญาตตลอดไป": all InstaBox compute tools share one scope;
 // remote MCP tools are scoped per server (name + endpoint).
 export function approvalScope(name, descriptor) {
   if (descriptor?.kind === "compute") return "compute:" + (descriptor.serverName || "instabox");
+  if (descriptor?.kind === "self") return "self:manage";
   const server = String(descriptor?.serverName || "");
   const endpoint = String(descriptor?.endpoint || "");
   return "mcp:" + server + "@" + endpoint;
@@ -29,6 +57,12 @@ export function approvalCopy(name, descriptor) {
     return {
       title: COMPUTE_TITLES[name] || "อนุญาตให้ใช้งานเครื่องทำงาน?",
       text: "ผู้ช่วย AI ต้องการใช้งานเครื่องทำงาน (InstaBox) เพื่อดำเนินการตามคำขอของท่าน",
+    };
+  }
+  if (descriptor?.kind === "self") {
+    return SELF_COPY[name] || {
+      title: "อนุญาตให้จัดการการตั้งค่าบัญชี?",
+      text: "ผู้ช่วย AI ต้องการจัดการข้อมูลในบัญชีของท่านเพื่อดำเนินการตามคำขอ",
     };
   }
   return {

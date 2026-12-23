@@ -214,6 +214,23 @@ export async function createCoreRuntime({
   const telegram = createTelegramManager({
     request: telegramRequest,
     getIdentity: userId => store.getIdentity(userId),
+    getSelfTools: userId => ({
+      getIdentity: () => store.getIdentity(userId),
+      saveIdentity: patch => store.saveIdentity(userId, {
+        ...(patch.agent_name !== undefined ? { agentName: patch.agent_name } : {}),
+        ...(patch.agent_persona !== undefined ? { agentPersona: patch.agent_persona } : {}),
+      }),
+      listRoutines: () => store.listRoutines(userId),
+      createRoutine: payload => store.createRoutine(userId, payload, { now: routineNow() }),
+      updateRoutine: (id, payload) => store.updateRoutine(userId, id, payload, { now: routineNow() }),
+      deleteRoutine: id => store.deleteRoutine(userId, id),
+      listSkills: () => store.listSkills(userId),
+      createSkill: payload => store.createSkill(userId, payload),
+      updateSkill: (id, payload) => store.updateSkill(userId, id, payload),
+      deleteSkill: id => store.deleteSkill(userId, id),
+      listJobs: () => store.listJobs(userId),
+      startJob: payload => jobs.start(userId, payload),
+    }),
     fetchImpl,
     instaboxBaseUrl,
     log,

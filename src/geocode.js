@@ -55,6 +55,8 @@ export function createReverseGeocoder({
     if (hit) cache.delete(key);
     const empty = { ok: true, lat, lng, label: null };
     let value;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
       const target = new URL(url);
       target.search = new URLSearchParams({
@@ -62,13 +64,14 @@ export function createReverseGeocoder({
       }).toString();
       const res = await fetchImpl(target.toString(), {
         headers: { "User-Agent": GEOCODE_USER_AGENT, Accept: "application/json" },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: ac.signal,
       });
       if (!res.ok) return empty;
       const data = await res.json();
       if (!data || data.error) return empty;
       value = summarizeNominatim(data, lat, lng);
     } catch { return empty; }
+    finally { clearTimeout(timer); }
     cache.set(key, { value, expires: now() + ttlMs });
     while (cache.size > maxEntries) cache.delete(cache.keys().next().value);
     return value;

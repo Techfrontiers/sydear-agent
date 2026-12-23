@@ -76,6 +76,19 @@ docker run -d --name sydear-agent --restart unless-stopped --env-file "$HOME/.sy
 รองรับข้อความส่วนตัวจากเจ้าของเท่านั้น ลอง /start ถามเวลา และ /reset
 ประวัติอยู่ใน RAM เป็นค่าเริ่มต้น เปิด `SYDEAR_PERSIST_HISTORY=1` เพื่อเก็บประวัติ/offset ใน SQLite (Docker ใช้ volume `/data`) แยกจากเว็บ ค่าเริ่มต้นมีนาฬิกาและไม่มี MCP เมื่อตั้ง `SYDEAR_COMPUTE_PROVIDER=instabox` จะเปิดเครื่องมือเครื่อง โดยงานที่เปลี่ยนเครื่องต้องตอบ `อนุมัติ` ก่อน ข้อความที่ประมวลผลแล้วหรือผลส่งยืนยันไม่ได้จะไม่ถูกทำซ้ำอัตโนมัติหลังรีสตาร์ต คีย์อยู่บน VPS ข้อความผ่าน Telegram และ Gateway คีย์ InstaBox ส่งเฉพาะหัวข้อ `X-API-Key`
 
+### แอป Android / Native Android
+
+แอปเนทีฟ Kotlin + Jetpack Compose อยู่ใน [`android/`](android/) เชื่อม Core ที่ `https://agent.sydear.space`
+เข้าสู่ระบบผ่าน Chrome Custom Tabs แล้วแลกรหัสครั้งเดียวเป็นโทเคนมือถือที่เพิกถอนได้
+ไม่ใช้ WebView และไม่ห่อเว็บเป็นแอป
+
+```sh
+cd android
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+ไฟล์ APK อยู่ที่ `android/app/build/outputs/apk/debug/app-debug.apk`
+
 ### Tests / การทดสอบ
 
 ต้องใช้ Node.js 22 ขึ้นไป (แนะนำ 24) ไม่ต้องติดตั้ง dependency

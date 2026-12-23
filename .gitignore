@@ -5,6 +5,12 @@
 *.db
 *.db-wal
 *.db-shm
-data/
+/data/
 node_modules/
 .DS_Store
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/

@@ -34,7 +34,9 @@ Core Server --cookie--> SYDEAR Gateway  http://127.0.0.1:28080
 | โหมด | ใช้เมื่อ | ผู้ใช้ |
 |---|---|---|
 | `local` (ค่าเริ่มต้นของ `npm run start:core`) | self-host บนเครื่องตัวเอง | `local-owner` ไม่ต้องล็อกอิน Gateway |
-| `gateway` | โฮสต์ `agent.sydear.space` | อ่าน `user_id` จาก `GET /v1/auth/me` ด้วยคุกกี้ `sydear_session` |
+| `gateway` | โฮสต์ `agent.sydear.space` | อ่าน `user_id` จาก `GET /v1/auth/me` ด้วยคุกกี้ `sydear_session` หรือโทเคนมือถือ `Authorization: Bearer syd_mob_...` |
+
+แอป Android เปิด `/mobile/authorize` ใน Custom Tabs หลังผู้ใช้ล็อกอินด้วยคุกกี้เดิม เซิร์ฟเวอร์ออกรหัสครั้งเดียวแบบ PKCE แล้วแลกที่ `POST /api/mobile/token` เป็นโทเคนที่เพิกถอนได้ คุกกี้เว็บยังใช้ได้ตามเดิม และคำขอที่มี Bearer จะไม่ย้อนไปใช้คุกกี้
 
 ผู้ใช้ที่ไม่มีคุกกี้ คุกกี้ใช้ไม่ได้ หรือถูกแบน ได้ `401` พร้อม `loginUrl`
 (ค่าเริ่มต้น `https://portal.sydear.space`)

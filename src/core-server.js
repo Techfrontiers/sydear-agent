@@ -13,8 +13,14 @@ import { MODELS } from "./provider.js";
 import { redactSecrets } from "./secrets.js";
 import { classifyCreditError, errorBodyText } from "./credit-errors.js";
 import { DEFAULT_CHAT_MAX_TOKENS, boundTurnBudgetTokens, clampMaxTokens } from "./context-budget.js";
-import { boundTimeout } from "./timeouts.js";
+import { boundTimeout, createTimeoutSignal } from "./timeouts.js";
 import { createCoreStore, loadMasterKey } from "./core-store.js";
+import {
+  MOBILE_CLIENT_ID, MOBILE_CODE_TTL_MS, MOBILE_REDIRECT_URI, MOBILE_TOKEN_TTL_MS,
+  hashSecret, isAllowedRedirectUri, isValidPkceChallenge, isValidState,
+  mobileAuthorizePage, newMobileAccessToken, parseBearerToken, pkceMatches, randomUrlToken,
+} from "./mobile-auth.js";
+import { randomUUID } from "node:crypto";
 import { contentDispositionAttachment } from "./file-tools.js";
 import { extractIssuedKey, gatewayEndpoint, streamInternalChat } from "./core-chat.js";
 import { createTelegramManager } from "./telegram-manager.js";
@@ -160,6 +166,15 @@ function originAllowed(req, authMode) {
   // Non-browser local clients (curl) may omit Origin. Cookie CSRF applies
   // to gateway mode, where browsers always send Origin on POST/PUT/DELETE.
   return authMode === "local";
+}
+
+function mutatingOriginAllowed(req, authMode, path) {
+  if (originAllowed(req, authMode)) return true;
+  // Native apps send Authorization instead of cookies, so CSRF via cookie
+  // does not apply. Token exchange is a public PKCE POST from the app.
+  if (path === "/api/mobile/token") return true;
+  if (parseBearerToken(req.headers.authorization || req.headers.Authorization)) return true;
+  return false;
 }
 
 function identityView(identity) {
@@ -515,18 +530,7 @@ export async function createCoreRuntime({
     }
   }
 
-  async function authenticate(req) {
-    if (authMode === "local") {
-      return {
-        user_id: "local-owner",
-        email: "",
-        displayName: "เจ้าของเครื่องนี้",
-        creditBalance: null,
-        cookie: "",
-      };
-    }
-    const cookies = parseCookies(req.headers.cookie);
-    const session = cookies.sydear_session;
+  async function lookupGatewayUser(session) {
     if (!session) return null;
     let res;
     try {
@@ -547,6 +551,53 @@ export async function createCoreRuntime({
     if (!user || user.banned) return null;
     user.cookie = session;
     return user;
+  }
+
+  async function authenticateCookie(req) {
+    const cookies = parseCookies(req.headers.cookie);
+    return lookupGatewayUser(cookies.sydear_session);
+  }
+
+  async function authenticateMobile(req) {
+    const token = parseBearerToken(req.headers.authorization || req.headers.Authorization);
+    if (!token) return null;
+    const record = store.getMobileTokenByHash(hashSecret(token));
+    if (!record) return null;
+    store.touchMobileToken(hashSecret(token));
+    if (authMode === "local") {
+      return {
+        user_id: record.userId,
+        email: record.email,
+        displayName: record.displayName || "เจ้าของเครื่องนี้",
+        creditBalance: null,
+        cookie: "",
+        mobile: true,
+      };
+    }
+    const live = await lookupGatewayUser(record.gatewaySession);
+    if (!live) return null;
+    if (live.user_id !== record.userId) return null;
+    live.mobile = true;
+    return live;
+  }
+
+  async function authenticate(req) {
+    if (authMode === "local") {
+      const bearer = parseBearerToken(req.headers.authorization || req.headers.Authorization);
+      if (bearer) return authenticateMobile(req);
+      return {
+        user_id: "local-owner",
+        email: "",
+        displayName: "เจ้าของเครื่องนี้",
+        creditBalance: null,
+        cookie: "",
+      };
+    }
+    // A presented mobile Bearer token is authoritative: never fall back to cookies.
+    if (parseBearerToken(req.headers.authorization || req.headers.Authorization)) {
+      return authenticateMobile(req);
+    }
+    return authenticateCookie(req);
   }
 
   async function serveStatic(req, res, pathname) {
@@ -570,6 +621,194 @@ export async function createCoreRuntime({
     }
   }
 
+  function parseAuthorizeQuery(url) {
+    const q = {
+      client_id: url.searchParams.get("client_id") || MOBILE_CLIENT_ID,
+      redirect_uri: url.searchParams.get("redirect_uri") || "",
+      state: url.searchParams.get("state") || "",
+      code_challenge: url.searchParams.get("code_challenge") || "",
+      code_challenge_method: url.searchParams.get("code_challenge_method") || "",
+      response_type: url.searchParams.get("response_type") || "code",
+    };
+    q.continueUrl = "/mobile/authorize?" + new URLSearchParams({
+      client_id: q.client_id,
+      redirect_uri: q.redirect_uri,
+      state: q.state,
+      code_challenge: q.code_challenge,
+      code_challenge_method: q.code_challenge_method,
+      response_type: q.response_type,
+    }).toString();
+    return q;
+  }
+
+  function authorizeParamsValid(q) {
+    return q.client_id === MOBILE_CLIENT_ID
+      && q.response_type === "code"
+      && isAllowedRedirectUri(q.redirect_uri)
+      && isValidState(q.state)
+      && isValidPkceChallenge(q.code_challenge)
+      && q.code_challenge_method === "S256";
+  }
+
+  function sendHtml(res, status, html) {
+    res.writeHead(status, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...SECURITY_HEADERS,
+    });
+    res.end(html);
+  }
+
+  function redirectDeepLink(res, redirectUri, params) {
+    const target = redirectUri + "?" + new URLSearchParams(params).toString();
+    res.writeHead(302, {
+      Location: target,
+      "Cache-Control": "no-store",
+      ...SECURITY_HEADERS,
+    });
+    res.end();
+  }
+
+  async function readForm(req) {
+    const raw = await readBody(req, 20_000);
+    return Object.fromEntries(new URLSearchParams(raw));
+  }
+
+  async function handleMobileAuthorize(req, res, url) {
+    const method = (req.method || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && method !== "POST") {
+      res.writeHead(405, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+      return res.end("method_not_allowed");
+    }
+    let q = parseAuthorizeQuery(url);
+    if (method === "POST") {
+      if (!originAllowed(req, authMode) && authMode === "gateway") {
+        return sendHtml(res, 403, mobileAuthorizePage({
+          loginUrl, consoleUrl: CONSOLE_URL, authenticated: false, query: q,
+          error: "คำขอไม่ถูกต้อง กรุณาเริ่มเข้าสู่ระบบจากแอปอีกครั้ง",
+        }));
+      }
+      const form = await readForm(req);
+      q = {
+        client_id: form.client_id || MOBILE_CLIENT_ID,
+        redirect_uri: form.redirect_uri || "",
+        state: form.state || "",
+        code_challenge: form.code_challenge || "",
+        code_challenge_method: form.code_challenge_method || "",
+        response_type: form.response_type || "code",
+      };
+      q.continueUrl = "/mobile/authorize";
+      if (!authorizeParamsValid(q)) {
+        return sendHtml(res, 400, mobileAuthorizePage({
+          loginUrl, consoleUrl: CONSOLE_URL, authenticated: false, query: q,
+          error: "พารามิเตอร์การอนุญาตไม่ถูกต้อง",
+        }));
+      }
+      const user = authMode === "local"
+        ? { user_id: "local-owner", email: "", displayName: "เจ้าของเครื่องนี้", cookie: "" }
+        : await authenticateCookie(req);
+      if (!user) {
+        return sendHtml(res, 401, mobileAuthorizePage({
+          loginUrl, consoleUrl: CONSOLE_URL, authenticated: false, query: q,
+        }));
+      }
+      if (form.decision === "deny") {
+        return redirectDeepLink(res, q.redirect_uri, { error: "access_denied", state: q.state });
+      }
+      if (form.decision !== "allow") {
+        return sendHtml(res, 400, mobileAuthorizePage({
+          loginUrl, consoleUrl: CONSOLE_URL, authenticated: true,
+          displayName: user.displayName || user.email, query: q,
+          error: "กรุณาเลือกอนุญาตหรือปฏิเสธ",
+        }));
+      }
+      const code = randomUrlToken(32);
+      store.saveMobileAuthCode({
+        codeHash: hashSecret(code),
+        userId: user.user_id,
+        email: user.email,
+        displayName: user.displayName,
+        codeChallenge: q.code_challenge,
+        redirectUri: q.redirect_uri,
+        state: q.state,
+        gatewaySession: user.cookie || "",
+        expiresAt: Date.now() + MOBILE_CODE_TTL_MS,
+      });
+      return redirectDeepLink(res, q.redirect_uri, { code, state: q.state });
+    }
+
+    if (!authorizeParamsValid(q)) {
+      return sendHtml(res, 400, mobileAuthorizePage({
+        loginUrl, consoleUrl: CONSOLE_URL, authenticated: false, query: q,
+        error: "พารามิเตอร์การอนุญาตไม่ถูกต้อง",
+      }));
+    }
+    const user = authMode === "local"
+      ? { user_id: "local-owner", email: "", displayName: "เจ้าของเครื่องนี้", cookie: "" }
+      : await authenticateCookie(req);
+    const html = mobileAuthorizePage({
+      loginUrl,
+      consoleUrl: CONSOLE_URL,
+      authenticated: Boolean(user),
+      displayName: user?.displayName || user?.email || "",
+      query: q,
+    });
+    if (method === "HEAD") {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...SECURITY_HEADERS,
+      });
+      return res.end();
+    }
+    return sendHtml(res, user ? 200 : 401, html);
+  }
+
+  async function exchangeMobileToken(req, res) {
+    const body = await readJson(req, 20_000);
+    if (body.grant_type !== "authorization_code")
+      return sendJson(res, 400, { error: "grant_type ไม่ถูกต้อง" });
+    if (!isAllowedRedirectUri(body.redirect_uri))
+      return sendJson(res, 400, { error: "redirect_uri ไม่ถูกต้อง" });
+    const code = String(body.code || "");
+    const verifier = String(body.code_verifier || "");
+    if (!code || !verifier)
+      return sendJson(res, 400, { error: "ต้องระบุรหัสอนุญาตและตัวยืนยัน PKCE" });
+    const consumed = store.consumeMobileAuthCode(hashSecret(code));
+    if (!consumed) return sendJson(res, 400, { error: "รหัสอนุญาตไม่ถูกต้องหรือหมดอายุ" });
+    if (consumed.redirectUri !== body.redirect_uri)
+      return sendJson(res, 400, { error: "redirect_uri ไม่ตรงกับคำขออนุญาต" });
+    if (!pkceMatches(verifier, consumed.codeChallenge))
+      return sendJson(res, 400, { error: "ตัวยืนยัน PKCE ไม่ถูกต้อง" });
+    if (authMode === "gateway") {
+      const live = await lookupGatewayUser(consumed.gatewaySession);
+      if (!live || live.user_id !== consumed.userId)
+        return sendJson(res, 401, loginPayload(loginUrl));
+    }
+    const access = newMobileAccessToken();
+    const now = Date.now();
+    store.saveMobileToken({
+      tokenHash: hashSecret(access),
+      tokenId: randomUUID(),
+      userId: consumed.userId,
+      email: consumed.email,
+      displayName: consumed.displayName,
+      gatewaySession: consumed.gatewaySession,
+      createdAt: now,
+      expiresAt: now + MOBILE_TOKEN_TTL_MS,
+    });
+    return sendJson(res, 200, {
+      access_token: access,
+      token_type: "Bearer",
+      expires_in: Math.floor(MOBILE_TOKEN_TTL_MS / 1000),
+      user: {
+        user_id: consumed.userId,
+        email: consumed.email,
+        display_name: consumed.displayName,
+      },
+    });
+  }
+
   async function handleApi(req, res, url) {
     const path = url.pathname;
     const method = req.method || "GET";
@@ -588,8 +827,12 @@ export async function createCoreRuntime({
     }
 
     const mutating = method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH";
-    if (mutating && !originAllowed(req, authMode)) {
+    if (mutating && !mutatingOriginAllowed(req, authMode, path)) {
       return sendJson(res, 403, { error: "forbidden_origin" });
+    }
+
+    if (path === "/api/mobile/token" && method === "POST") {
+      return exchangeMobileToken(req, res);
     }
 
     const user = await authenticate(req);
@@ -611,6 +854,18 @@ export async function createCoreRuntime({
     const userId = user.user_id;
 
     try {
+      if (path === "/api/models" && method === "GET") {
+        return sendJson(res, 200, { models: MODELS, default: MODELS[0] });
+      }
+      if (path === "/api/chats" && method === "GET") {
+        return sendJson(res, 200, store.listSessions(userId));
+      }
+      if (path === "/api/mobile/revoke" && method === "POST") {
+        const token = parseBearerToken(req.headers.authorization || req.headers.Authorization);
+        if (!token) return sendJson(res, 400, { error: "ต้องใช้โทเคนของแอปมือถือ" });
+        store.revokeMobileTokenByHash(hashSecret(token));
+        return sendJson(res, 200, { ok: true });
+      }
       if (path === "/api/settings" && method === "GET") {
         const settings = store.getPublic(userId);
         return sendJson(res, 200, {
@@ -758,7 +1013,7 @@ export async function createCoreRuntime({
         const body = await readJson(req, CHAT_BODY_LIMIT);
         const extras = extrasFor(priv);
         let upstream;
-        const timeout = AbortSignal.timeout(priv.llmTimeoutMs || 90_000);
+        const timeout = createTimeoutSignal(priv.llmTimeoutMs || 90_000, "เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง");
         try {
           upstream = await fetchImpl(gatewayEndpoint(gatewayBase, "/v1/chat/completions"), {
             method: "POST",
@@ -778,11 +1033,13 @@ export async function createCoreRuntime({
                 : { include_usage: true },
               ...(Array.isArray(body.tools) && body.tools.length ? { tools: body.tools } : {}),
             }),
-            signal: timeout,
+            signal: timeout.signal,
           });
         } catch (err) {
+          timeout.clear();
           return sendJson(res, 502, { error: redactSecrets(err?.message || "เชื่อมต่อเกตเวย์ไม่สำเร็จ", extras) });
         }
+        timeout.clear();
         if (!upstream.ok) {
           let detail = "";
           try {
@@ -1344,6 +1601,9 @@ export async function createCoreRuntime({
         return res.end("Not Found");
       }
       if (url.pathname.startsWith("/api/")) return await handleApi(req, res, url);
+      if (url.pathname === "/mobile/authorize" || url.pathname === "/mobile/login") {
+        return handleMobileAuthorize(req, res, url);
+      }
       return await serveStatic(req, res, url.pathname);
     } catch (err) {
       if (!res.headersSent) sendJson(res, 500, { error: "เซิร์ฟเวอร์ผิดพลาด" });
@@ -1363,6 +1623,8 @@ export async function createCoreRuntime({
     await telegram.stopAll();
     store.close();
     if (server.listening) {
+      server.closeIdleConnections?.();
+      server.closeAllConnections?.();
       await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
     }
   }

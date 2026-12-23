@@ -556,7 +556,33 @@ export function createCoreStore({
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
-      ON user_notifications(user_id, created_at DESC);`);
+      ON user_notifications(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS mobile_auth_codes (
+      code_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      display_name TEXT NOT NULL DEFAULT '',
+      code_challenge TEXT NOT NULL,
+      redirect_uri TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT '',
+      gateway_session_enc TEXT,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS mobile_tokens (
+      token_hash TEXT PRIMARY KEY,
+      token_id TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      display_name TEXT NOT NULL DEFAULT '',
+      gateway_session_enc TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      revoked_at INTEGER,
+      last_used_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_mobile_tokens_user
+      ON mobile_tokens(user_id, created_at DESC);`);
 
     // Safe migration for existing DBs created before user_settings.turn_budget_tokens existed.
   {
@@ -1984,6 +2010,95 @@ export function createCoreStore({
         deleted: info.changes > 0,
         unread_count: Number(countUnreadNotifsStmt.get(uid)?.c || 0),
       };
+    },
+
+    // ---------- Mobile app one-time codes and bearer tokens ----------
+    saveMobileAuthCode({
+      codeHash, userId, email = "", displayName = "", codeChallenge, redirectUri, state = "",
+      gatewaySession = "", expiresAt,
+    }) {
+      const enc = gatewaySession ? encryptSecret(String(gatewaySession), masterKey) : null;
+      db.prepare(`INSERT INTO mobile_auth_codes (
+        code_hash, user_id, email, display_name, code_challenge, redirect_uri, state,
+        gateway_session_enc, expires_at, used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+        String(codeHash), asUserId(userId), String(email || ""), String(displayName || ""),
+        String(codeChallenge), String(redirectUri), String(state || ""), enc, Number(expiresAt),
+      );
+    },
+    consumeMobileAuthCode(codeHash, { now: at = now() } = {}) {
+      const hash = String(codeHash || "");
+      const row = db.prepare("SELECT * FROM mobile_auth_codes WHERE code_hash = ?").get(hash);
+      if (!row) return null;
+      if (row.used_at != null) return null;
+      if (Number(row.expires_at) <= Number(at)) return null;
+      const info = db.prepare(
+        "UPDATE mobile_auth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
+      ).run(Number(at), hash);
+      if (!info.changes) return null;
+      let gatewaySession = "";
+      if (row.gateway_session_enc) {
+        try { gatewaySession = decryptSecret(row.gateway_session_enc, masterKey); }
+        catch { gatewaySession = ""; }
+      }
+      return {
+        userId: row.user_id,
+        email: row.email || "",
+        displayName: row.display_name || "",
+        codeChallenge: row.code_challenge,
+        redirectUri: row.redirect_uri,
+        state: row.state || "",
+        gatewaySession,
+      };
+    },
+    saveMobileToken({
+      tokenHash, tokenId, userId, email = "", displayName = "", gatewaySession = "",
+      createdAt, expiresAt,
+    }) {
+      const enc = gatewaySession ? encryptSecret(String(gatewaySession), masterKey) : null;
+      db.prepare(`INSERT INTO mobile_tokens (
+        token_hash, token_id, user_id, email, display_name, gateway_session_enc,
+        created_at, expires_at, revoked_at, last_used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`).run(
+        String(tokenHash), String(tokenId), asUserId(userId), String(email || ""),
+        String(displayName || ""), enc, Number(createdAt), Number(expiresAt), Number(createdAt),
+      );
+    },
+    getMobileTokenByHash(tokenHash, { now: at = now() } = {}) {
+      const row = db.prepare("SELECT * FROM mobile_tokens WHERE token_hash = ?").get(String(tokenHash || ""));
+      if (!row) return null;
+      if (row.revoked_at != null) return null;
+      if (Number(row.expires_at) <= Number(at)) return null;
+      let gatewaySession = "";
+      if (row.gateway_session_enc) {
+        try { gatewaySession = decryptSecret(row.gateway_session_enc, masterKey); }
+        catch { gatewaySession = ""; }
+      }
+      return {
+        tokenId: row.token_id,
+        userId: row.user_id,
+        email: row.email || "",
+        displayName: row.display_name || "",
+        gatewaySession,
+        createdAt: Number(row.created_at) || 0,
+        expiresAt: Number(row.expires_at) || 0,
+      };
+    },
+    touchMobileToken(tokenHash, { now: at = now() } = {}) {
+      db.prepare("UPDATE mobile_tokens SET last_used_at = ? WHERE token_hash = ? AND revoked_at IS NULL")
+        .run(Number(at), String(tokenHash || ""));
+    },
+    revokeMobileTokenByHash(tokenHash, { now: at = now() } = {}) {
+      const info = db.prepare(
+        "UPDATE mobile_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
+      ).run(Number(at), String(tokenHash || ""));
+      return { revoked: info.changes > 0 };
+    },
+    revokeMobileTokensForUser(userId, { now: at = now() } = {}) {
+      const info = db.prepare(
+        "UPDATE mobile_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+      ).run(Number(at), asUserId(userId));
+      return { revoked: info.changes };
     },
 
     close() {

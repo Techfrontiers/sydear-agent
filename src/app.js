@@ -3408,8 +3408,13 @@ function attachDownloadFilesToBubble(bubble, files) {
     const sizeEl = document.createElement("span");
     sizeEl.className = "chip-fsize";
     sizeEl.textContent = formatFileSize(file.size_bytes);
+    const safeUrl = (u, id) => {
+      const s = String(u || "");
+      if (s.startsWith("/api/files/") || /^https:\/\//i.test(s)) return s;
+      return "/api/files/" + encodeURIComponent(id || "") + "/download";
+    };
     const link = document.createElement("a");
-    link.href = file.download_url || ("/api/files/" + encodeURIComponent(file.id) + "/download");
+    link.href = safeUrl(file.download_url, file.id);
     link.setAttribute("download", file.name || "");
     link.textContent = "ดาวน์โหลด";
     chip.append(icon, nameEl, sizeEl, link);
@@ -3443,7 +3448,10 @@ function renderFiles() {
     actions.className = "file-item-actions";
     const dl = document.createElement("a");
     dl.className = "file-dl-link";
-    dl.href = file.download_url || ("/api/files/" + encodeURIComponent(file.id) + "/download");
+    const rawDl = String(file.download_url || "");
+    dl.href = (rawDl.startsWith("/api/files/") || /^https:\/\//i.test(rawDl))
+      ? rawDl
+      : ("/api/files/" + encodeURIComponent(file.id || "") + "/download");
     dl.setAttribute("download", file.name || "");
     dl.textContent = "ดาวน์โหลด";
     const del = document.createElement("button");

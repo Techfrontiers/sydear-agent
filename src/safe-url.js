@@ -5,7 +5,7 @@
 
 const BLOCKED_HOSTS = new Set([
   "localhost", "localhost.", "metadata", "metadata.google.internal",
-  "metadata.google.internal.",
+  "metadata.google.internal.", "instance-data", "instance-data.ec2.internal",
 ]);
 
 export function parseProviderUrl(raw) {
@@ -35,29 +35,74 @@ function ipv4Parts(host) {
   return parts.every(n => n >= 0 && n <= 255) ? parts : null;
 }
 
-export function isPrivateIp(ip) {
-  const host = String(ip || "").toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
-  if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true;
-  const mapped = host.startsWith("::ffff:") ? host.slice(7) : host;
-  const parts = ipv4Parts(mapped);
-  if (!parts) return false;
-  const [a, b] = parts;
+function isPrivateIpv4Parts(parts) {
+  const [a, b, c] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && c === 0) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a >= 224) return true;
   return false;
 }
 
+function parseIpv6Words(text) {
+  let host = String(text).toLowerCase();
+  const zone = host.indexOf("%");
+  if (zone >= 0) host = host.slice(0, zone);
+  if (!host.includes(":")) return null;
+  let tail = [];
+  const lastColon = host.lastIndexOf(":");
+  const maybeV4 = ipv4Parts(host.slice(lastColon + 1));
+  if (maybeV4) {
+    tail = [(maybeV4[0] << 8) | maybeV4[1], (maybeV4[2] << 8) | maybeV4[3]];
+    host = host.slice(0, lastColon + 1) + "0:0";
+  }
+  const halves = host.split("::");
+  if (halves.length > 2) return null;
+  const parse = s => s === "" ? [] : s.split(":");
+  const head = parse(halves[0]);
+  const rest = halves.length === 2 ? parse(halves[1]) : [];
+  const fill = 8 - head.length - rest.length;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return null;
+  const words = [...head, ...Array(halves.length === 2 ? fill : 0).fill("0"), ...rest];
+  if (words.length !== 8) return null;
+  const out = words.map(w => /^[0-9a-f]{1,4}$/.test(w) ? parseInt(w, 16) : NaN);
+  if (out.some(Number.isNaN)) return null;
+  if (maybeV4) { out[6] = tail[0]; out[7] = tail[1]; }
+  return out;
+}
+
+const v4FromWords = (hi, lo) => [hi >> 8, hi & 255, lo >> 8, lo & 255];
+
+export function isPrivateIp(ip) {
+  const host = String(ip || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const parts = ipv4Parts(host);
+  if (parts) return isPrivateIpv4Parts(parts);
+  const w = parseIpv6Words(host);
+  if (!w) return false;
+  if (w.every(x => x === 0)) return true;                                  // ::
+  if (w.slice(0, 7).every(x => x === 0) && w[7] === 1) return true;        // ::1
+  if ((w[0] & 0xfe00) === 0xfc00) return true;                             // fc00::/7 ULA
+  if ((w[0] & 0xffc0) === 0xfe80) return true;                             // fe80::/10 link-local
+  if ((w[0] & 0xffc0) === 0xfec0) return true;                             // fec0::/10 site-local
+  if ((w[0] & 0xff00) === 0xff00) return true;                             // ff00::/8 multicast
+  if (w.slice(0, 5).every(x => x === 0) && (w[5] === 0xffff || w[5] === 0))
+    return isPrivateIpv4Parts(v4FromWords(w[6], w[7]));                     // ::ffff:a.b.c.d / ::a.b.c.d
+  if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every(x => x === 0))
+    return isPrivateIpv4Parts(v4FromWords(w[6], w[7]));                     // 64:ff9b::/96 NAT64
+  if (w[0] === 0x2002) return isPrivateIpv4Parts(v4FromWords(w[1], w[2])); // 6to4
+  return false;
+}
+
 export function isBlockedHostname(hostname) {
-  const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  const host = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!host) return true;
-  if (BLOCKED_HOSTS.has(host) || host.endsWith(".localhost") || host.endsWith(".local"))
+  if (host.includes(":") || ipv4Parts(host)) return isPrivateIp(host);
+  if (BLOCKED_HOSTS.has(host) || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa"))
     return true;
-  if (isPrivateIp(host)) return true;
   return false;
 }
 

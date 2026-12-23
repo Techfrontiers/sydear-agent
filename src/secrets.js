@@ -6,6 +6,9 @@ const SECRET_PATTERNS = [
   /\biba_[A-Za-z0-9]+/g,
   /\biboa_[A-Za-z0-9]+/g,
   /\bsk-[A-Za-z0-9_\-]+/g,
+  /\bgh[pousr]_[A-Za-z0-9_]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\b\d{6,12}:[A-Za-z0-9_-]{25,}\b/g,
 ];
 
 export function redactSecrets(value, extras = []) {

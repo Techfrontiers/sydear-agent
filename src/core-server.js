@@ -70,10 +70,16 @@ export function injectBuildVersion(html, version) {
   return out;
 }
 
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+};
+
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
   "Cache-Control": "no-store",
-  "X-Content-Type-Options": "nosniff",
+  ...SECURITY_HEADERS,
 };
 
 function parseCookies(header) {
@@ -83,7 +89,10 @@ function parseCookies(header) {
     if (idx < 0) continue;
     const key = part.slice(0, idx).trim();
     const value = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(value);
+    if (key) {
+      try { out[key] = decodeURIComponent(value); }
+      catch { out[key] = value; }
+    }
   }
   return out;
 }
@@ -118,12 +127,19 @@ export const FILE_BODY_LIMIT = 4_000_000;
 async function readJson(req, limit) {
   const raw = await readBody(req, limit);
   if (!raw) return {};
-  try { return JSON.parse(raw); }
+  let parsed;
+  try { parsed = JSON.parse(raw); }
   catch {
     const err = new Error("JSON ไม่ถูกต้อง");
     err.status = 400;
     throw err;
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const err = new Error("รูปแบบข้อมูล JSON ไม่ถูกต้อง");
+    err.status = 400;
+    throw err;
+  }
+  return parsed;
 }
 
 function requestHost(req) {
@@ -506,7 +522,7 @@ export async function createCoreRuntime({
       res.writeHead(200, {
         "Content-Type": TYPES[extname(rel)] || "application/octet-stream",
         ...NO_CACHE_HEADERS,
-        "X-Content-Type-Options": "nosniff",
+        ...SECURITY_HEADERS,
       });
       res.end(req.method === "HEAD" ? undefined : body);
     } catch {
@@ -1093,7 +1109,8 @@ export async function createCoreRuntime({
         res.writeHead(200, {
           "Content-Type": file.mime_type,
           "Content-Disposition": contentDispositionAttachment(file.name),
-          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+          ...SECURITY_HEADERS,
           "Cache-Control": "no-store",
           "Content-Length": String(file.buffer.length),
         });
@@ -1148,6 +1165,13 @@ export async function createCoreRuntime({
         const uid = String(userId);
         let subs = notificationStreams.get(uid);
         if (!subs) { subs = new Set(); notificationStreams.set(uid, subs); }
+        while (subs.size >= 10) {
+          const oldest = subs.values().next().value;
+          if (!oldest) break;
+          clearInterval(oldest.timer);
+          subs.delete(oldest);
+          try { oldest.res.end(); } catch { /* ignore */ }
+        }
         subs.add(sub);
         const cleanup = () => {
           clearInterval(timer);

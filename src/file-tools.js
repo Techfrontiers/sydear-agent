@@ -1,6 +1,7 @@
 // Per-user File Workspace helpers and agent tools (browser-safe, no Node built-ins).
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB per file
+export const FILE_TTL_MS = 60 * 60 * 1000; // 1 hour auto-expire
 export const MAX_USER_FILES_BYTES = 25 * 1024 * 1024; // 25 MB total per user
 export const MAX_FILENAME_CHARS = 120;
 export const FILE_READ_MAX_CHARS = 24_000;

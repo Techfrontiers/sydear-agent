@@ -37,8 +37,11 @@ import {
   isValidVaultKind, normalizeVaultPayload,
 } from "./vault.js";
 import {
-  MAX_FILE_BYTES, MAX_USER_FILES_BYTES, inferMimeType, sanitizeFileName,
+  FILE_TTL_MS, MAX_FILE_BYTES, MAX_USER_FILES_BYTES, inferMimeType, sanitizeFileName,
 } from "./file-tools.js";
+import {
+  ARTIFACT_TTL_MS, MAX_ARTIFACTS_PER_USER, normalizeArtifactTitle, validateArtifactHtml,
+} from "./artifact-tools.js";
 
 export const MAX_NOTIFICATIONS_PER_USER = 200;
 
@@ -326,6 +329,9 @@ function normalizeSettings(input = {}, previous = DEFAULT_CORE_SETTINGS) {
 export function createCoreStore({
   dbPath = process.env.SYDEAR_CORE_DB_PATH || "./data/sydear-core.db",
   masterKey,
+  fileTtlMs = FILE_TTL_MS,
+  artifactTtlMs = ARTIFACT_TTL_MS,
+  now = () => Date.now(),
 } = {}) {
   if (!masterKey || masterKey.length !== 32)
     throw new Error("มาสเตอร์คีย์ต้องยาว 32 ไบต์");
@@ -512,12 +518,27 @@ export function createCoreStore({
       is_binary INTEGER NOT NULL DEFAULT 0,
       content BLOB NOT NULL,
       created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_user_files_user_name
       ON user_files(user_id, name);
     CREATE INDEX IF NOT EXISTS idx_user_files_user_updated
       ON user_files(user_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS user_artifacts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      html_content TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_artifacts_user_created
+      ON user_artifacts(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_artifacts_expires
+      ON user_artifacts(expires_at);
     CREATE TABLE IF NOT EXISTS user_notifications (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -530,6 +551,16 @@ export function createCoreStore({
     );
     CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
       ON user_notifications(user_id, created_at DESC);`);
+
+  // Safe migration for existing DBs created before user_files.expires_at existed.
+  {
+    const cols = db.prepare("PRAGMA table_info(user_files)").all();
+    if (!cols.some(c => c.name === "expires_at")) {
+      db.exec("ALTER TABLE user_files ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0");
+    }
+    db.prepare("UPDATE user_files SET expires_at = updated_at + ? WHERE expires_at = 0").run(FILE_TTL_MS);
+    db.exec("CREATE INDEX IF NOT EXISTS idx_user_files_expires ON user_files(expires_at)");
+  }
 
   const selectStmt = db.prepare("SELECT * FROM user_settings WHERE user_id = ?");
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
@@ -564,27 +595,34 @@ export function createCoreStore({
   );
 
 
-  // File Workspace statements (strictly scoped by user_id)
-  const listFilesStmt = db.prepare(`SELECT id, user_id, name, mime_type, size_bytes, is_binary, created_at, updated_at
-    FROM user_files WHERE user_id = ? ORDER BY updated_at DESC, name ASC`);
+  // File Workspace statements (strictly scoped by user_id, 1-hour auto-TTL)
+  const purgeExpiredFilesStmt = db.prepare(
+    "DELETE FROM user_files WHERE expires_at <= ?",
+  );
+  const purgeUserExpiredFilesStmt = db.prepare(
+    "DELETE FROM user_files WHERE user_id = ? AND expires_at <= ?",
+  );
+  const listFilesStmt = db.prepare(`SELECT id, user_id, name, mime_type, size_bytes, is_binary, created_at, updated_at, expires_at
+    FROM user_files WHERE user_id = ? AND expires_at > ? ORDER BY updated_at DESC, name ASC`);
   const getFileByIdStmt = db.prepare(
     "SELECT * FROM user_files WHERE user_id = ? AND id = ?",
   );
   const getFileByNameStmt = db.prepare(
-    "SELECT id, size_bytes, created_at FROM user_files WHERE user_id = ? AND name = ?",
+    "SELECT id, size_bytes, created_at, expires_at FROM user_files WHERE user_id = ? AND name = ?",
   );
   const sumUserFileBytesStmt = db.prepare(
-    "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM user_files WHERE user_id = ?",
+    "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM user_files WHERE user_id = ? AND expires_at > ?",
   );
   const upsertFileStmt = db.prepare(`INSERT INTO user_files (
-      id, user_id, name, mime_type, size_bytes, is_binary, content, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, user_id, name, mime_type, size_bytes, is_binary, content, created_at, updated_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, name) DO UPDATE SET
       mime_type = excluded.mime_type,
       size_bytes = excluded.size_bytes,
       is_binary = excluded.is_binary,
       content = excluded.content,
-      updated_at = excluded.updated_at`);
+      updated_at = excluded.updated_at,
+      expires_at = excluded.expires_at`);
   const deleteFileStmt = db.prepare(
     "DELETE FROM user_files WHERE user_id = ? AND id = ?",
   );
@@ -599,7 +637,45 @@ export function createCoreStore({
       is_binary: Boolean(row.is_binary),
       created_at: Number(row.created_at) || 0,
       updated_at: Number(row.updated_at) || 0,
+      expires_at: Number(row.expires_at) || 0,
       download_url: "/api/files/" + encodeURIComponent(row.id) + "/download",
+    };
+  }
+
+  // Hosted Web Artifact statements (strictly scoped by user_id for management; public read by unguessable id)
+  const purgeExpiredArtifactsStmt = db.prepare(
+    "DELETE FROM user_artifacts WHERE expires_at <= ?",
+  );
+  const purgeUserExpiredArtifactsStmt = db.prepare(
+    "DELETE FROM user_artifacts WHERE user_id = ? AND expires_at <= ?",
+  );
+  const listArtifactsStmt = db.prepare(`SELECT id, user_id, title, size_bytes, created_at, updated_at, expires_at
+    FROM user_artifacts WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC, id ASC`);
+  const countUserArtifactsStmt = db.prepare(
+    "SELECT COUNT(*) AS c FROM user_artifacts WHERE user_id = ? AND expires_at > ?",
+  );
+  const insertArtifactStmt = db.prepare(`INSERT INTO user_artifacts (
+      id, user_id, title, html_content, size_bytes, created_at, updated_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const getArtifactByIdPublicStmt = db.prepare(
+    "SELECT id, title, html_content, size_bytes, created_at, updated_at, expires_at FROM user_artifacts WHERE id = ?",
+  );
+  const deleteArtifactByIdPublicStmt = db.prepare(
+    "DELETE FROM user_artifacts WHERE id = ?",
+  );
+  const deleteUserArtifactStmt = db.prepare(
+    "DELETE FROM user_artifacts WHERE user_id = ? AND id = ?",
+  );
+
+  function rowToArtifactMeta(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      title: row.title,
+      size_bytes: Number(row.size_bytes) || 0,
+      created_at: Number(row.created_at) || 0,
+      updated_at: Number(row.updated_at) || 0,
+      expires_at: Number(row.expires_at) || 0,
     };
   }
 
@@ -1699,12 +1775,21 @@ export function createCoreStore({
     },
 
 
-    // ---------- Per-User File Workspace ----------
-    listFiles(userId) {
-      return listFilesStmt.all(asUserId(userId)).map(rowToFileMeta);
+    // ---------- Per-User File Workspace (1-hour auto-TTL) ----------
+    purgeExpiredFiles(at = now()) {
+      const info = purgeExpiredFilesStmt.run(Number(at) || Date.now());
+      return { purged: info.changes };
     },
-    saveFile(userId, input = {}) {
+    listFiles(userId, { now: at = now() } = {}) {
       const uid = asUserId(userId);
+      const ts = Number(at) || Date.now();
+      purgeUserExpiredFilesStmt.run(uid, ts);
+      return listFilesStmt.all(uid, ts).map(rowToFileMeta);
+    },
+    saveFile(userId, input = {}, { now: at = now() } = {}) {
+      const uid = asUserId(userId);
+      const ts = Number(at) || Date.now();
+      purgeUserExpiredFilesStmt.run(uid, ts);
       const name = sanitizeFileName(input?.name);
       const isBase64 = input?.encoding === "base64" || input?.base64 === true;
       let buf;
@@ -1720,23 +1805,28 @@ export function createCoreStore({
       }
       const existing = getFileByNameStmt.get(uid, name);
       const existingBytes = Number(existing?.size_bytes || 0);
-      const totalBytes = Number(sumUserFileBytesStmt.get(uid)?.total || 0);
+      const totalBytes = Number(sumUserFileBytesStmt.get(uid, ts)?.total || 0);
       if (totalBytes - existingBytes + buf.length > MAX_USER_FILES_BYTES) {
         throw httpError(413, "พื้นที่เก็บไฟล์ของท่านเต็มขีดจำกัด 25 MB แล้ว กรุณาลบไฟล์เก่าก่อน");
       }
       const mimeType = inferMimeType(name, input?.mime_type ?? input?.mimeType);
-      const now = Date.now();
       const id = existing?.id || randomUUID();
-      const createdAt = existing?.created_at || now;
+      const createdAt = existing?.created_at || ts;
+      const expiresAt = ts + fileTtlMs;
       const isBinary = isBase64 || Buffer.isBuffer(input?.content) ? 1 : 0;
-      upsertFileStmt.run(id, uid, name, mimeType, buf.length, isBinary, buf, createdAt, now);
+      upsertFileStmt.run(id, uid, name, mimeType, buf.length, isBinary, buf, createdAt, ts, expiresAt);
       return rowToFileMeta(getFileByIdStmt.get(uid, id));
     },
-    getFile(userId, fileId) {
+    getFile(userId, fileId, { now: at = now() } = {}) {
       const uid = asUserId(userId);
       const fid = asRecordId(fileId, "file");
+      const ts = Number(at) || Date.now();
       const row = getFileByIdStmt.get(uid, fid);
       if (!row) return null;
+      if (Number(row.expires_at) <= ts) {
+        deleteFileStmt.run(uid, fid);
+        return null;
+      }
       const meta = rowToFileMeta(row);
       const buf = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content || "");
       const isBin = Boolean(row.is_binary);
@@ -1746,19 +1836,82 @@ export function createCoreStore({
         content: isBin ? buf.toString("base64") : buf.toString("utf8"),
       };
     },
-    getFileRaw(userId, fileId) {
+    getFileRaw(userId, fileId, { now: at = now() } = {}) {
       const uid = asUserId(userId);
       const fid = asRecordId(fileId, "file");
+      const ts = Number(at) || Date.now();
       const row = getFileByIdStmt.get(uid, fid);
       if (!row) return null;
+      if (Number(row.expires_at) <= ts) {
+        deleteFileStmt.run(uid, fid);
+        return { expired: true };
+      }
       const buf = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content || "");
       return { ...rowToFileMeta(row), buffer: buf };
     },
-    deleteFile(userId, fileId) {
+    deleteFile(userId, fileId, { now: at = now() } = {}) {
       const uid = asUserId(userId);
       const fid = asRecordId(fileId, "file");
-      const info = deleteFileStmt.run(uid, fid);
+      const ts = Number(at) || Date.now();
+      const row = getFileByIdStmt.get(uid, fid);
+      if (!row) return { deleted: false };
+      deleteFileStmt.run(uid, fid);
+      if (Number(row.expires_at) <= ts) return { deleted: false, expired: true };
+      return { deleted: true };
+    },
+
+    // ---------- Per-User Hosted Web Artifacts (3-day auto-TTL) ----------
+    purgeExpiredArtifacts(at = now()) {
+      const info = purgeExpiredArtifactsStmt.run(Number(at) || Date.now());
+      return { purged: info.changes };
+    },
+    listArtifacts(userId, { now: at = now() } = {}) {
+      const uid = asUserId(userId);
+      const ts = Number(at) || Date.now();
+      purgeUserExpiredArtifactsStmt.run(uid, ts);
+      return listArtifactsStmt.all(uid, ts).map(rowToArtifactMeta);
+    },
+    createArtifact(userId, input = {}, { now: at = now() } = {}) {
+      const uid = asUserId(userId);
+      const ts = Number(at) || Date.now();
+      purgeUserExpiredArtifactsStmt.run(uid, ts);
+      const title = normalizeArtifactTitle(input?.title);
+      const { html, sizeBytes } = validateArtifactHtml(input?.html ?? input?.html_content);
+      const activeCount = Number(countUserArtifactsStmt.get(uid, ts)?.c || 0);
+      if (activeCount >= MAX_ARTIFACTS_PER_USER) {
+        throw httpError(409, `ท่านมีตัวอย่างเว็บครบขีดจำกัด ${MAX_ARTIFACTS_PER_USER} รายการแล้ว กรุณาลบรายการเก่าก่อน`);
+      }
+      const id = randomBytes(12).toString("base64url");
+      const expiresAt = ts + artifactTtlMs;
+      insertArtifactStmt.run(id, uid, title, html, sizeBytes, ts, ts, expiresAt);
+      return rowToArtifactMeta({
+        id, title, size_bytes: sizeBytes, created_at: ts, updated_at: ts, expires_at: expiresAt,
+      });
+    },
+    deleteArtifact(userId, artifactId) {
+      const uid = asUserId(userId);
+      const aid = asRecordId(artifactId, "artifact");
+      const info = deleteUserArtifactStmt.run(uid, aid);
       return { deleted: info.changes > 0 };
+    },
+    getPublicArtifact(artifactId, { now: at = now() } = {}) {
+      const id = String(artifactId || "").trim();
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
+      const ts = Number(at) || Date.now();
+      const row = getArtifactByIdPublicStmt.get(id);
+      if (!row) return null;
+      if (Number(row.expires_at) <= ts) {
+        deleteArtifactByIdPublicStmt.run(id);
+        return null;
+      }
+      return {
+        id: row.id,
+        title: row.title,
+        html_content: row.html_content,
+        size_bytes: Number(row.size_bytes) || 0,
+        created_at: Number(row.created_at) || 0,
+        expires_at: Number(row.expires_at) || 0,
+      };
     },
 
     // ---------- Per-User Notifications ----------

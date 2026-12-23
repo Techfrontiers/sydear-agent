@@ -29,6 +29,9 @@ const TOOL_STATUS_LABELS = {
   file_read: "กำลังอ่านไฟล์…",
   file_write: "กำลังสร้างไฟล์…",
   file_delete: "กำลังลบไฟล์…",
+  artifact_publish: "กำลังสร้างตัวอย่างเว็บ…",
+  artifact_list: "กำลังดูรายการตัวอย่างเว็บ…",
+  artifact_delete: "กำลังลบตัวอย่างเว็บ…",
 };
 
 export function toolStatusLabel(name) {

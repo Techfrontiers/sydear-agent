@@ -104,7 +104,7 @@ export function identitySystemPrompt({
   if (stateLine) lines.push(stateLine);
   if (withTools) {
     lines.push(
-      "ความสามารถ: Auto-learning memory (memory_*), Skills Library (skill_*), Scheduled Routines (routine_*), Background Jobs (job_*), Connector Hub แบบ Draft-and-Confirm (connector_draft), InstaBox (compute_*), File Workspace (file_write/file_read), account_status, identity_update, web_search, web_fetch",
+      "ความสามารถ: Auto-learning memory (memory_*), Skills Library (skill_*), Scheduled Routines (routine_*), Background Jobs (job_*), Connector Hub แบบ Draft-and-Confirm (connector_draft), InstaBox (compute_*), File Workspace (file_write/file_read), Web Artifact (artifact_publish สำหรับขึ้นตัวอย่างเว็บ 3 วัน), account_status, identity_update, web_search, web_fetch",
       ACCOUNT_STATUS_ROUTING_RULE,
       WEB_TOOLS_ROUTING_RULE,
     );

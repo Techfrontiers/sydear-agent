@@ -28,7 +28,7 @@ test("multiple calls preserve assistant requests and IDs", async () => {
 test("eight requests maximum, no final orphan tool", async () => {
   let rounds = 0, calls = 0;
   const opts = setup();
-  await assert.rejects(runTurn({ ...opts, chat: () => { rounds++; return request; },
+  await assert.rejects(runTurn({ ...opts, maxCalls: 8, maxRounds: 8, chat: () => { rounds++; return request; },
     onTool: () => calls++ }), /เพดาน/);
   assert.equal(rounds, 8);
   assert.equal(calls, 7);

@@ -425,37 +425,41 @@ test("identity UI wiring: Thai section exists in the settings modal and app regi
   assert.match(app, /identitySystemPrompt\(/);
 });
 
-test("identity: default prompts speak like a sharp agent, not a canned assistant (web, tool-less runs, Telegram)", async () => {
+test("identity: default prompts speak like a living autonomous agent, not a canned assistant (web, tool-less runs, Telegram)", async () => {
   const { SMART_AGENT_STYLE_RULES, SMART_AGENT_TOOL_FIRST_RULE, telegramSystemPrompt } = await import("../src/identity.js");
   const { readFileSync } = await import("node:fs");
-  const web = identitySystemPrompt({ agentName: "แพนด้า", email: "me@sydear.space", model: "m" });
+  const web = identitySystemPrompt({
+    agentName: "แพนด้า", email: "me@sydear.space", model: "m",
+    stateSummary: { memories: 4, skills: 2, routines: 1, jobs: 0 },
+  });
   const server = identitySystemPrompt({ agentName: "แพนด้า", withTools: false });
   const telegram = telegramSystemPrompt({});
   for (const prompt of [web, server, telegram]) {
     assert.ok(prompt.includes(SMART_AGENT_STYLE_RULES), "smart-agent style rules present");
     assert.match(prompt, /AI Agent/);
     assert.match(prompt, /ไม่ใช่ผู้ช่วยแบบสคริปต์คอลเซ็นเตอร์/);
-    assert.match(prompt, /ห้ามเปิดด้วยประโยคสำเร็จรูป/);
-    assert.match(prompt, /ห้ามไล่รายการความสามารถหรือฟีเจอร์ของแพลตฟอร์มเป็นข้อๆ/);
-    assert.match(prompt, /ห้ามแปะลิงก์ https:\/\/agent\.sydear\.space/);
-    assert.match(prompt, /ห้ามปิดท้ายทุกคำตอบด้วยประโยคเติม เช่น "วันนี้ให้ช่วยอะไรดีครับ\?"/);
-    assert.match(prompt, /😊/);
-    assert.match(prompt, /"คุณคือใคร" ให้ตอบสั้น มั่นใจ ใน 1–2 ประโยค/);
+    assert.match(prompt, /identity_update/);
+    assert.match(prompt, /ห้ามปฏิเสธ/);
     assert.match(prompt, /ลงมือทำก่อนเล่า/);
-    assert.match(prompt, /ให้ทำตามบุคลิกนั้นเป็นอันดับแรก/);
+    assert.match(prompt, /memory_save/);
+    assert.match(prompt, /routine_create/);
+    assert.match(prompt, /skill_save/);
+    assert.match(prompt, /job_start/);
+    assert.match(prompt, /วันนี้ให้ช่วยอะไรดีครับ\?/);
     assert.doesNotMatch(prompt, /ผู้ช่วย AI บนแพลตฟอร์ม/, "old assistant framing removed");
   }
   // Tool-first only where tools exist.
   for (const prompt of [web, telegram]) assert.ok(prompt.includes(SMART_AGENT_TOOL_FIRST_RULE));
   assert.ok(!server.includes(SMART_AGENT_TOOL_FIRST_RULE));
-  assert.match(web, /connector_draft\) ให้เรียกเครื่องมือนั้นทันที/);
-  // Existing facts and routing rules survive.
+  assert.match(web, /connector_draft\) ให้เรียกทำทันที/);
+  // Existing facts, stateSummary, and routing rules survive.
   assert.match(web, /คุณคือ แพนด้า/);
+  assert.match(web, /สถานะบัญชี: ความจำ 4 · ทักษะ 2 · งานตั้งเวลา 1 · งานเบื้องหลัง 0/);
   assert.ok(web.includes("me@sydear.space") && web.includes("Asia/Bangkok"));
   assert.match(web, /ให้เรียกเครื่องมือ account_status ห้ามเรียก compute_status เพื่อดูเครดิต/);
   // A saved persona is still injected and marked as the first priority.
   const custom = identitySystemPrompt({ agentPersona: "พูดกันเองแบบเพื่อน" });
-  assert.match(custom, /ใช้เป็นแนวทางการตอบเป็นอันดับแรก[^\n]*พูดกันเองแบบเพื่อน/);
+  assert.match(custom, /ยึดเป็นอันดับแรก[^\n]*พูดกันเองแบบเพื่อน/);
   assert.ok(custom.indexOf("พูดกันเองแบบเพื่อน") < custom.indexOf(SMART_AGENT_STYLE_RULES));
   // The default-on bundled greeting skill no longer asks for the canned closer.
   const hello = JSON.parse(readFileSync(new URL("../skills/hello-thai/skill.json", import.meta.url), "utf8"));

@@ -28,6 +28,7 @@ import {
 } from "./dialogs.js";
 import { formatScheduleThai } from "./routines.js";
 import { registerWebTools } from "./web-tools.js";
+import { registerSelfManagementTools } from "./self-tools.js";
 import { createVoiceController, SPEAK_LABEL } from "./voice.js";
 import { filterSessions, formatSessionMarkdown, safeExportFilename } from "./chat-export.js";
 import {
@@ -276,6 +277,9 @@ const agentIdentity = {
 function renderIdentity() {
   if ($("agentName")) $("agentName").value = agentIdentity.agentName === DEFAULT_AGENT_NAME ? "" : agentIdentity.agentName;
   if ($("agentPersona")) $("agentPersona").value = agentIdentity.agentPersona;
+  if ($("brandTitle")) $("brandTitle").textContent = agentIdentity.agentName;
+  if ($("welcomeTitle")) $("welcomeTitle").textContent = "ยินดีต้อนรับสู่ " + agentIdentity.agentName;
+  if (typeof document !== "undefined") document.title = agentIdentity.agentName;
 }
 function rememberIdentity() {
   localStorage.setItem(AGENT_NAME_STORAGE, agentIdentity.agentName);
@@ -496,16 +500,20 @@ function finishTools() {
   pendingTools = [];
 }
 
-function showThinking(el) {
-  if (!richDom() || typeof el.replaceChildren !== "function") return;
+function showThinking(el, label = "กำลังคิด…") {
+  if (!el) return;
+  if (!richDom() || typeof el.replaceChildren !== "function") {
+    el.textContent = label;
+    return;
+  }
   const wrap = document.createElement("span");
   wrap.className = "thinking";
   wrap.setAttribute?.("aria-hidden", "true");
   for (let i = 0; i < 3; i++) wrap.append(document.createElement("i"));
-  const sr = document.createElement("span");
-  sr.className = "sr-only";
-  sr.textContent = "กำลังคิด…";
-  el.replaceChildren(wrap, sr);
+  const txt = document.createElement("span");
+  txt.className = label === "กำลังคิด…" ? "sr-only" : "thinking-step";
+  txt.textContent = label;
+  el.replaceChildren(wrap, txt);
 }
 
 // Render an assistant reply as safe Markdown, keeping the plain source text in
@@ -1223,6 +1231,38 @@ $("composer").onsubmit = async e => {
       search: (query, limit) => coreClient.webSearch(query, limit),
       fetchPage: (url, maxChars) => coreClient.webFetch(url, maxChars),
     } : {});
+    // Self-management tools: identity_update, routine_*, skill_*, job_*
+    registerSelfManagementTools(registry, {
+      getIdentity: () => ({ ...agentIdentity }),
+      saveIdentity: coreSyncActive() ? (patch => coreClient.saveIdentity(patch)) : null,
+      onIdentityUpdated: async ({ agent_name, agent_persona }) => {
+        agentIdentity.agentName = normalizeAgentName(agent_name);
+        agentIdentity.agentPersona = normalizeAgentPersona(agent_persona);
+        rememberIdentity();
+        renderIdentity();
+        if (typeof globalThis.dispatchEvent === "function" && typeof CustomEvent === "function") {
+          globalThis.dispatchEvent(new CustomEvent("sydear:identity_updated", {
+            detail: { agent_name: agentIdentity.agentName, agent_persona: agentIdentity.agentPersona },
+          }));
+        }
+        showToast("อัปเดตตัวตนเป็น " + agentIdentity.agentName + " แล้ว");
+      },
+      ...(coreSyncActive() ? {
+        listRoutines: () => coreClient.listRoutines(),
+        createRoutine: payload => coreClient.createRoutine(payload),
+        updateRoutine: (id, payload) => coreClient.updateRoutine(id, payload),
+        deleteRoutine: id => coreClient.deleteRoutine(id),
+        onRoutinesChanged: () => loadRoutines().catch(() => {}),
+        listSkills: () => coreClient.listSkills(),
+        createSkill: payload => coreClient.createSkill(payload),
+        updateSkill: (id, patch) => coreClient.updateSkill(id, patch),
+        deleteSkill: id => coreClient.deleteSkill(id),
+        onSkillsChanged: () => loadSkills().catch(() => {}),
+        listJobs: () => coreClient.listJobs(),
+        startJob: payload => coreClient.createJob(payload),
+        onJobsChanged: () => loadJobs().catch(() => {}),
+      } : {}),
+    });
     const candidate = memoryCandidate(text);
     if (candidate && autoLearn) {
       // Auto-learning ON: save the explicit "จำไว้ว่า" fact without a popup.
@@ -1267,6 +1307,11 @@ $("composer").onsubmit = async e => {
         baseSystem: identitySystemPrompt({
           agentName: agentIdentity.agentName, agentPersona: agentIdentity.agentPersona,
           email: coreBoot.email || "", model, now: new Date(),
+          stateSummary: {
+            skills: Array.isArray(userSkills) ? userSkills.length : 0,
+            routines: Array.isArray(routineItems) ? routineItems.length : 0,
+            jobs: Array.isArray(jobItems) ? jobItems.length : 0,
+          },
         }),
         skillsPrompt: skillsSystemPrompt(skills) +
           userSkillsSystemPrompt(userSkills, { activeSlug: extractSkillSlashCommand(text)?.slug || null }) +
@@ -1316,12 +1361,15 @@ $("composer").onsubmit = async e => {
         },
         approve: async (name, args, descriptor) => {
           if (descriptor?.kind === "local") return true;
-          if (descriptor?.kind === "compute") {
+          if (descriptor?.kind === "compute" || descriptor?.kind === "self") {
             if (descriptor.readOnly) return true;
             const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
           }
           if (!descriptor?.endpoint) return false;
           const ok = await approveTool(name, descriptor); renderToolPermissions(); return ok;
+        },
+        onStatus: status => {
+          if (bubble && !bubble.rawText && status?.text) showThinking(bubble, status.text);
         },
         onTool: (name, info) => {
           const card = addMessage("assistant", "เรียกเครื่องมือ · " + name);

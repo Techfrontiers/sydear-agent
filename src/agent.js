@@ -1,10 +1,61 @@
-// Channel-independent. Commit a turn only after every tool request has a reply.
+// Channel-independent autonomous multi-step agent loop.
+// Commit a turn only after every tool request has a reply.
 import { fitImagesToBudget, stripUiFields } from "./attachments.js";
 import { anySignal, createTimeoutSignal, envTimeouts, isTimeoutError } from "./timeouts.js";
 
+export const DEFAULT_MAX_CALLS = 12;
+export const DEFAULT_MAX_ROUNDS = 12;
+
+const TOOL_STATUS_LABELS = {
+  web_search: "กำลังค้นหาข้อมูลบนเว็บ…",
+  web_fetch: "กำลังเปิดอ่านหน้าเว็บ…",
+  account_status: "กำลังตรวจสอบสถานะบัญชี…",
+  identity_update: "กำลังอัปเดตตัวตนของผู้ช่วย…",
+  memory_save: "กำลังบันทึกความจำ…",
+  memory_forget: "กำลังปรับปรุงความจำ…",
+  routine_list: "กำลังตรวจสอบงานตั้งเวลา…",
+  routine_create: "กำลังสร้างงานตั้งเวลา…",
+  routine_toggle: "กำลังปรับสถานะงานตั้งเวลา…",
+  routine_delete: "กำลังลบงานตั้งเวลา…",
+  skill_list: "กำลังตรวจสอบคลังทักษะ…",
+  skill_save: "กำลังบันทึกทักษะ…",
+  skill_delete: "กำลังลบทักษะ…",
+  job_list: "กำลังตรวจสอบงานเบื้องหลัง…",
+  job_start: "กำลังเริ่มงานเบื้องหลัง…",
+  connector_draft: "กำลังสร้างฉบับร่างการเชื่อมต่อ…",
+  local_clock: "กำลังตรวจสอบเวลาปัจจุบัน…",
+};
+
+export function toolStatusLabel(name) {
+  if (TOOL_STATUS_LABELS[name]) return TOOL_STATUS_LABELS[name];
+  if (String(name || "").startsWith("compute_")) return "กำลังดำเนินการบนเครื่องทำงาน…";
+  return "กำลังใช้งานเครื่องมือ " + String(name || "") + "…";
+}
+
+function canonicalArgs(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonicalArgs).join(",") + "]";
+  const keys = Object.keys(value).sort();
+  return "{" + keys.map(k => JSON.stringify(k) + ":" + canonicalArgs(value[k])).join(",") + "}";
+}
+
+function isToolErrorOutput(text) {
+  const s = String(text ?? "").trim();
+  if (!s) return false;
+  if (/^เครื่องมือ\s+\S+\s+ทำงานพลาด:/.test(s)) return true;
+  if (s.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === "object" && parsed.ok === false) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
 export async function runTurn({
   chat, registry, history, system, text, signal, approve = async () => false,
-  onText = () => {}, onTool = () => {}, maxCalls = 8, timeouts,
+  onText = () => {}, onTool = () => {}, onStatus = () => {},
+  maxCalls = DEFAULT_MAX_CALLS, maxRounds = DEFAULT_MAX_ROUNDS, timeouts,
 }) {
   const limits = { ...envTimeouts(), ...timeouts };
   const turnTimer = createTimeoutSignal(limits.turnMs, "งานนี้ใช้เวลานานเกินกำหนด ลองแบ่งงานแล้วส่งใหม่");
@@ -16,9 +67,17 @@ export async function runTurn({
     turnSignal?.throwIfAborted();
   };
   let calls = 0;
+  const callCounts = new Map();
+  const failedCalls = new Set();
+  const roundsLimit = Math.max(1, Number(maxRounds) || DEFAULT_MAX_ROUNDS);
   try {
-    for (let round = 0; round < 8; round++) {
+    for (let round = 0; round < roundsLimit; round++) {
       check();
+      onStatus({
+        phase: "thinking",
+        round: round + 1,
+        text: round === 0 ? "กำลังคิด…" : "กำลังวิเคราะห์ผลลัพธ์และวางแผนขั้นถัดไป…",
+      });
       const llmTimer = createTimeoutSignal(limits.llmMs, "เกตเวย์ตอบช้าเกินกำหนด ลองใหม่อีกครั้ง");
       let content, toolCalls = [];
       try {
@@ -42,7 +101,7 @@ export async function runTurn({
         history.push(...turn);
         return { content, calls };
       }
-      if (round === 7 || calls + toolCalls.length > maxCalls)
+      if (round === roundsLimit - 1 || calls + toolCalls.length > maxCalls)
         throw new Error("หยุดก่อนเรียกเครื่องมือเพิ่ม เพราะถึงเพดานงานนี้");
       const ids = new Set();
       const requests = toolCalls.map(({ id, name, arguments: raw }) => {
@@ -54,18 +113,35 @@ export async function runTurn({
         catch { throw new Error("ข้อมูลเครื่องมือไม่ถูกต้อง"); }
         if (!args || typeof args !== "object" || Array.isArray(args))
           throw new Error("ข้อมูลเครื่องมือไม่ถูกต้อง");
-        return { id, type: "function", function: { name, arguments: JSON.stringify(args) } };
+        return { id, type: "function", function: { name, arguments: JSON.stringify(args) }, _parsedArgs: args };
       });
-      turn.push({ role: "assistant", content: content || null, tool_calls: requests });
+      turn.push({
+        role: "assistant",
+        content: content || null,
+        tool_calls: requests.map(({ id, type, function: fn }) => ({ id, type, function: fn })),
+      });
       for (const req of requests) {
         check();
         const { name, arguments: raw } = req.function;
         calls++;
+        const sig = name + ":" + canonicalArgs(req._parsedArgs);
+        const prevCount = callCounts.get(sig) || 0;
+        if (failedCalls.has(sig) || prevCount >= 2) {
+          const nudge =
+            "คำเตือนระบบ: คุณเพิ่งเรียกเครื่องมือ " + name +
+            " ด้วยพารามิเตอร์เดิมซ้ำแล้ว กรุณาเปลี่ยนพารามิเตอร์ ลองเครื่องมืออื่น หรือสรุปคำตอบจากข้อมูลที่มีอยู่ทันที";
+          onTool(name, { media: [], guarded: true });
+          turn.push({ role: "tool", tool_call_id: req.id, content: nudge });
+          continue;
+        }
+        callCounts.set(sig, prevCount + 1);
+
         const descriptor = registry.describe ? registry.describe(name) : null;
         if (!await approve(name, raw, descriptor)) throw new Error("ยกเลิกงานก่อนเรียก " + name);
         check();
         if (descriptor && registry.isCurrent && !registry.isCurrent(name, descriptor))
           throw new Error("ยกเลิกงาน เพราะเครื่องมือ " + name + " ถูกปิด ลบ หรือเปลี่ยนปลายทางแล้ว");
+        onStatus({ phase: "tool", round: round + 1, tool: name, text: toolStatusLabel(name) });
         let toolMedia = [];
         const toolTimer = createTimeoutSignal(limits.toolMs, "เครื่องมือหรือเครื่องใช้เวลานานเกินกำหนด");
         const toolSignal = anySignal([turnSignal, toolTimer.signal]);
@@ -94,8 +170,13 @@ export async function runTurn({
           toolMedia = Array.isArray(output.media) ? output.media : [];
           output = output.text;
         }
+        let contentOut = String(output);
+        if (isToolErrorOutput(contentOut)) {
+          failedCalls.add(sig);
+          contentOut += "\n[คำแนะนำ: ตรวจสอบพารามิเตอร์แล้วลองใหม่ หรือเปลี่ยนไปใช้เครื่องมืออื่น/สรุปข้อจำกัดให้ผู้ใช้]";
+        }
         onTool(name, { media: toolMedia });
-        turn.push({ role: "tool", tool_call_id: req.id, content: String(output).slice(0, 16000) });
+        turn.push({ role: "tool", tool_call_id: req.id, content: contentOut.slice(0, 16000) });
       }
     }
   } catch (err) {

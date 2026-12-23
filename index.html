@@ -227,7 +227,8 @@
   .tool-pill.running .tool-ico svg{animation:spin .9s linear infinite}
   .tool-pill.done .tool-ico{background:#10B981;color:#fff}
   @keyframes spin{to{transform:rotate(360deg)}}
-  .thinking{display:inline-flex;gap:5px;align-items:center;padding:6px 2px}
+  .thinking-step{margin-left:8px;font-size:12.5px;color:var(--muted);vertical-align:middle}
+.thinking{display:inline-flex;gap:5px;align-items:center;padding:6px 2px}
   .thinking i{width:7px;height:7px;border-radius:50%;background:var(--accent-soft);animation:bounce 1.2s infinite ease-in-out}
   .thinking i:nth-child(2){animation-delay:.15s}.thinking i:nth-child(3){animation-delay:.3s}
   .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
@@ -478,7 +479,7 @@
     <div class="brand">
       <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
       <div class="brand-text">
-        <h1>SYDEAR Agent</h1>
+        <h1 id="brandTitle">SYDEAR Agent</h1>
         <p>ผู้ช่วย AI ส่วนตัวของท่าน ใช้งานด้วยเครดิต SYDEAR Gateway</p>
       </div>
     </div>
@@ -848,7 +849,7 @@
   <div class="empty" id="empty">
     <div class="welcome-card">
       <div class="welcome-emblem" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linejoin="round"><path d="M12 2.8 20 7.3v9.4L12 21.2 4 16.7V7.3z"/><path d="M4 7.3 12 12l8-4.7M12 12v9.2" stroke-linecap="round"/></svg></div>
-      <strong>ยินดีต้อนรับสู่ SYDEAR Agent</strong>
+      <strong id="welcomeTitle">ยินดีต้อนรับสู่ SYDEAR Agent</strong>
       <p class="lead">กรุณาเลือกโมเดล แล้วพิมพ์คำสั่งที่ต้องการ ระบบสามารถเรียกใช้เครื่องมือ เช่น นาฬิกา เพื่อช่วยตอบคำถามได้</p>
       <div class="welcome-meta"><span id="welcomeModel"></span><span id="welcomeCredit" class="core-only"></span></div>
       <div class="starters" id="starters">

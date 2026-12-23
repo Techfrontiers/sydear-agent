@@ -456,15 +456,9 @@ export async function searchPublicWeb(query, {
 
 // ---------- tool registration ----------
 
-export const WEB_SEARCH_DESCRIPTION =
-  "ค้นหาข้อมูลบนอินเทอร์เน็ต (อ่านอย่างเดียว) เมื่อผู้ใช้ต้องการข่าวสาร ข้อมูลล่าสุด ราคา เหตุการณ์ปัจจุบัน " +
-  "หรือข้อเท็จจริงที่คุณไม่แน่ใจ ผลลัพธ์เป็นรายการชื่อเรื่อง URL และข้อความย่อ " +
-  "หากต้องการอ่านรายละเอียดของหน้าใดให้เรียก web_fetch ต่อ และควรอ้างอิง URL ที่มาของข้อมูลในคำตอบ";
+export const WEB_SEARCH_DESCRIPTION = "ค้นหาข้อมูลล่าสุด ข่าว ราคา หรือข้อเท็จจริงบนอินเทอร์เน็ต (อ่านอย่างเดียว) คืนชื่อเรื่อง URL และข้อความย่อ";
 
-export const WEB_FETCH_DESCRIPTION =
-  "เปิดอ่านเนื้อหาข้อความของหน้าเว็บสาธารณะจาก URL (อ่านอย่างเดียว) เมื่อผู้ใช้ส่งลิงก์มาให้สรุปหรือตอบคำถาม " +
-  "หรือต้องการรายละเอียดจากผลการค้นหา รองรับเฉพาะ http และ https ที่เป็นเว็บสาธารณะ " +
-  "ไม่สามารถเปิดเครือข่ายภายในหรือไฟล์ที่ไม่ใช่ข้อความ";
+export const WEB_FETCH_DESCRIPTION = "เปิดอ่านเนื้อหาข้อความของหน้าเว็บสาธารณะ http/https จาก URL (อ่านอย่างเดียว)";
 
 // Registers read-only, auto-approved (kind "local") tools. Without search /
 // fetchPage (static mode, no Core) the tools answer with a clear Thai notice.
@@ -476,7 +470,7 @@ export function registerWebTools(registry, { search = null, fetchPage = null } =
       type: "object",
       properties: {
         query: { type: "string", description: "คำค้นหา" },
-        limit: { type: "integer", minimum: 1, maximum: WEB_SEARCH_MAX_LIMIT, description: "จำนวนผลลัพธ์ (ค่าเริ่มต้น 5)" },
+        limit: { type: "integer", minimum: 1, maximum: WEB_SEARCH_MAX_LIMIT, description: "จำนวนผล (1-8)" },
       },
       required: ["query"],
       additionalProperties: false,
@@ -495,8 +489,8 @@ export function registerWebTools(registry, { search = null, fetchPage = null } =
     parameters: {
       type: "object",
       properties: {
-        url: { type: "string", description: "URL แบบเต็มที่ขึ้นต้นด้วย http:// หรือ https://" },
-        max_chars: { type: "integer", minimum: 200, maximum: WEB_FETCH_MAX_CHARS, description: "จำนวนตัวอักษรสูงสุดที่ต้องการอ่าน (ค่าเริ่มต้น 8000)" },
+        url: { type: "string", description: "URL http(s)" },
+        max_chars: { type: "integer", minimum: 200, maximum: WEB_FETCH_MAX_CHARS, description: "จำกัดตัวอักษร (ค่าเริ่มต้น 8000)" },
       },
       required: ["url"],
       additionalProperties: false,

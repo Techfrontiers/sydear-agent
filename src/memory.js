@@ -319,12 +319,7 @@ export function looksLikeSecret(text, extras = []) {
 }
 
 export const AUTO_MEMORY_PROMPT =
-  "\nการเรียนรู้อัตโนมัติ (Auto-learning) เปิดอยู่: เมื่อผู้ใช้แจ้งข้อมูลส่วนตัวที่ควรจดจำระยะยาว " +
-  "เช่น ชื่อ อาชีพหรือบทบาท ภาษาและน้ำเสียงที่ต้องการ เขตเวลา โปรเจกต์ที่กำลังทำ " +
-  "หรือคำสั่งประจำ เช่น \"ต่อไปให้...\" หรือ \"จำไว้ว่า...\" ให้เรียก memory_save เพื่อบันทึกเป็นข้อความสั้น กระชับ " +
-  "แล้วตอบผู้ใช้ต่อได้ตามปกติโดยไม่ต้องถามยืนยันหรือกล่าวถึงการบันทึกซ้ำ ๆ " +
-  "ห้ามบันทึกข้อมูลชั่วคราวในบทสนทนา รหัสผ่าน API key โทเค็น หรือข้อมูลลับทุกชนิด " +
-  "เมื่อผู้ใช้ขอให้ลืม หรือแก้ไขข้อมูลเดิมที่บันทึกไว้ ให้เรียก memory_forget (และเรียก memory_save สำหรับข้อมูลใหม่ที่ถูกต้อง)";
+  "\nAuto-learning เปิดอยู่: บันทึกข้อเท็จจริงสำคัญระยะยาวของผู้ใช้ (ชื่อ บทบาท ความชอบ โปรเจกต์ คำสั่งประจำ) ด้วย memory_save แบบสั้นกระชับ (ห้ามบันทึกข้อมูลลับ/รหัสผ่าน) และใช้ memory_forget เมื่อผู้ใช้ขอให้ลืมหรือแก้ไข";
 
 // Registers the local memory tools. Callers register them only while
 // Auto-learning is ON. `hooks.onSaved(record)` / `hooks.onForgotten(rows)`
@@ -332,10 +327,10 @@ export const AUTO_MEMORY_PROMPT =
 export function registerMemoryTools(registry, memories, hooks = {}) {
   registry.register("memory_save", {
     name: "memory_save",
-    description: "บันทึกข้อมูลสำคัญระยะยาวเกี่ยวกับผู้ใช้ลงความจำ (เช่น ชื่อ ความชอบ สไตล์งาน คำสั่งประจำ) ห้ามบันทึกรหัสผ่านหรือข้อมูลลับ",
+    description: "บันทึกความจำระยะยาวเกี่ยวกับผู้ใช้ (ห้ามบันทึกข้อมูลลับ)",
     parameters: { type: "object", properties: {
-      fact: { type: "string", description: "ข้อความสั้นที่ควรจดจำ ไม่เกิน 240 ตัวอักษร" },
-      category: { type: "string", description: "หมวดหมู่ เช่น profile, preference, project, instruction" },
+      fact: { type: "string", description: "ข้อเท็จจริงสั้น <=240 ตัวอักษร" },
+      category: { type: "string", description: "profile|preference|project|instruction" },
     }, required: ["fact"], additionalProperties: false },
   }, async ({ fact, category } = {}) => {
     const result = await memories.saveAuto(fact, { category });
@@ -348,7 +343,7 @@ export function registerMemoryTools(registry, memories, hooks = {}) {
   });
   registry.register("memory_forget", {
     name: "memory_forget",
-    description: "ลบความจำที่ล้าสมัยหรือผู้ใช้ขอให้ลืม โดยระบุรหัสความจำหรือข้อความบางส่วน",
+    description: "ลบความจำตามรหัสหรือคำค้น",
     parameters: { type: "object", properties: {
       query_or_id: { type: "string", description: "รหัสความจำ หรือข้อความบางส่วนของความจำที่ต้องการลบ" },
     }, required: ["query_or_id"], additionalProperties: false },

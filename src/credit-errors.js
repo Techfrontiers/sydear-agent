@@ -1,16 +1,18 @@
-// Shared classification of SYDEAR Gateway credit errors (HTTP 402 /
-// insufficient_credits). Used by the browser provider, the Core chat proxy,
-// the internal chat client (routines, background jobs, Telegram) and the UI.
-// Messages are fixed formal Thai copy and never include upstream detail,
-// so no key or account data can leak through them.
+// Shared classification for SYDEAR Gateway credit-exhaustion errors (HTTP 402,
+// HTTP 429 debt/credit cap, or insufficient_credits). Used by the browser
+// provider, the Core chat proxy, the Core browser client, and the agent loop.
+// Browser-safe (no Node built-ins).
 
 export const INSUFFICIENT_CREDITS = "insufficient_credits";
 export const CREDIT_TOPUP_URL = "https://sydear.space/console/";
 export const CREDIT_TOPUP_LABEL = "เติมเครดิตที่ SYDEAR Console";
+export const CREDIT_TOPUP_BUTTON_LABEL = "ไปที่หน้าเติมเครดิต";
 export const CREDIT_RESERVATION_MESSAGE =
-  "เครดิตคงเหลือไม่เพียงพอสำหรับยอดกันไว้ล่วงหน้าของคำขอนี้ กรุณาเติมเครดิตหรือสลับไปใช้โมเดลที่ประหยัดกว่า";
+  "เครดิตคงเหลือไม่เพียงพอสำหรับสำรองการใช้งานของโมเดลนี้ กรุณาเติมเครดิตที่ SYDEAR Console หรือเลือกโมเดลที่ประหยัดกว่า";
 export const CREDIT_GENERAL_MESSAGE =
   "เครดิตคงเหลือไม่เพียงพอสำหรับการใช้งาน กรุณาเติมเครดิตที่ SYDEAR Console";
+export const CREDIT_DEBT_CAP_MESSAGE =
+  "เครดิตคงเหลือไม่เพียงพอ (ถึงเพดานใช้งานแล้ว)";
 
 /** Flatten an upstream error body (object or string) into searchable text. */
 export function errorBodyText(body) {
@@ -31,24 +33,61 @@ function isReservation(text) {
   return /balance below estimated|estimated spu|reserv/i.test(text);
 }
 
+const CREDIT_OR_DEBT_RE =
+  /insufficient[_ -]?credits|debt|credit|balance|spu|quota[_ -]?exceeded|เครดิต|ยอดคงเหลือ|เพดานหนี้/i;
+const RATE_LIMIT_RE =
+  /rate[_ -]?limit|too[_ -]?many[_ -]?requests|per[_ -]?minute|rpm|tpm|retry[_ -]?after/i;
+
 /**
- * @returns {{code:string, message:string, reservation:boolean}|null}
+ * Classify credit/debt exhaustion errors (HTTP 402 OR HTTP 429 debt/credit cap).
+ * Distinct from HTTP 429 rate-limit errors which return null here.
+ * @returns {{code:string, kind:string, message:string, reservation:boolean, debtCap:boolean}|null}
  */
 export function classifyCreditError(status, detail) {
+  const codeNum = Number(status);
   const text = typeof detail === "object" && detail !== null ? errorBodyText(detail) : String(detail || "");
-  const flagged = /insufficient[_ -]?credits/i.test(text);
-  if (Number(status) !== 402 && !flagged) return null;
+  const explicitInsufficient = /insufficient[_ -]?credits/i.test(text);
   const reservation = isReservation(text);
-  return {
-    code: INSUFFICIENT_CREDITS,
-    message: reservation ? CREDIT_RESERVATION_MESSAGE : CREDIT_GENERAL_MESSAGE,
-    reservation,
-  };
+
+  if (codeNum === 402 || explicitInsufficient) {
+    const debtCap = codeNum === 429;
+    return {
+      code: INSUFFICIENT_CREDITS,
+      kind: debtCap ? INSUFFICIENT_CREDITS : "quota",
+      message: reservation
+        ? CREDIT_RESERVATION_MESSAGE
+        : (debtCap ? CREDIT_DEBT_CAP_MESSAGE : CREDIT_GENERAL_MESSAGE),
+      reservation,
+      debtCap,
+    };
+  }
+
+  if (codeNum === 429 && CREDIT_OR_DEBT_RE.test(text) && !RATE_LIMIT_RE.test(text)) {
+    return {
+      code: INSUFFICIENT_CREDITS,
+      kind: INSUFFICIENT_CREDITS,
+      message: CREDIT_DEBT_CAP_MESSAGE,
+      reservation: false,
+      debtCap: true,
+    };
+  }
+
+  return null;
 }
 
 /** True when an already-localized message is one of the credit messages. */
 export function isCreditMessage(message) {
   const text = String(message || "");
-  return text.includes(CREDIT_RESERVATION_MESSAGE) || text.includes(CREDIT_GENERAL_MESSAGE) ||
+  return text.includes(CREDIT_RESERVATION_MESSAGE) ||
+    text.includes(CREDIT_GENERAL_MESSAGE) ||
+    text.includes(CREDIT_DEBT_CAP_MESSAGE) ||
     /insufficient[_ -]?credits/i.test(text);
+}
+
+/** True when an Error object represents credit/debt exhaustion (402 or 429 debt cap). */
+export function isCreditError(err) {
+  if (!err) return false;
+  return err.kind === INSUFFICIENT_CREDITS ||
+    err.code === INSUFFICIENT_CREDITS ||
+    isCreditMessage(err.message);
 }

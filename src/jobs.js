@@ -98,6 +98,7 @@ export function createJobRunner({
     if (!store.markJobRunning(uid, job.id, startedAt)) return; // canceled while queued
     let timedOut = false;
     let extras = [];
+    let lastCheckpoint = null;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort();
@@ -115,6 +116,7 @@ export function createJobRunner({
       const res = await Promise.race([
         Promise.resolve(runPrompt({
           userId: uid, job, settings, memories, signal: controller.signal,
+          onCheckpoint: cp => { lastCheckpoint = cp; },
         })),
         abortedPromise,
       ]);
@@ -148,8 +150,13 @@ export function createJobRunner({
       try {
         const finishedAt = now();
         const errMsg = redactSecrets(err?.message || "งานเบื้องหลังทำงานผิดพลาด", extras).slice(0, JOB_ERROR_MAX_CHARS);
+        const cp = err?.checkpoint || lastCheckpoint;
+        const partialText = cp
+          ? `[บันทึกความคืบหน้าไว้แล้ว: ทำไปแล้ว ${cp.rounds || 0} รอบ, ใช้ ${cp.usage?.totalTokens || 0} tokens]`
+          : "";
         const failed = store.finishJob(uid, job.id, {
           status: "error",
+          ...(partialText ? { resultText: partialText } : {}),
           errorText: errMsg,
           finishedAt,
         });

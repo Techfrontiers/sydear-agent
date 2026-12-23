@@ -14,12 +14,14 @@ export { GATEWAY_BASE, MODELS };
  * @param {string} opts.model
  * @param {Array}  opts.messages OpenAI-style messages
  * @param {Array}  [opts.tools]  OpenAI function tool schemas (skills + MCP)
+ * @param {number} [opts.maxTokens] max output tokens
+ * @param {object} [opts.streamOptions] OpenAI stream_options
  * @param {(text:string)=>void} opts.onDelta  called with each text chunk
  * @param {AbortSignal} [opts.signal]
  * @returns {Promise<{content:string, toolCalls:Array, usage:object|null}>}
  */
 export async function streamChat({
-  apiKey, model, messages, tools, onDelta, signal,
+  apiKey, model, messages, tools, maxTokens, max_tokens, streamOptions, onDelta, signal,
   timeoutMs = envTimeouts().llmMs, baseUrl = GATEWAY_BASE,
   fetchImpl, lookup, allowPrivateLocal,
 } = {}) {
@@ -27,5 +29,10 @@ export async function streamChat({
     id: baseUrl.replace(/\/+$/, "") === GATEWAY_BASE ? "sydear" : "custom",
     baseUrl, apiKey, timeoutMs, fetchImpl, lookup, allowPrivateLocal,
   });
-  return provider.chat({ modelId: model, messages, tools, onDelta, signal });
+  return provider.chat({
+    modelId: model, messages, tools,
+    maxTokens: maxTokens ?? max_tokens,
+    streamOptions,
+    onDelta, signal,
+  });
 }

@@ -275,6 +275,7 @@ export function createMemoryManager(store, { owner }) {
 }
 
 // ---------- Auto-learning memory ----------
+export { MEMORY_EXTRACT_MAX_TOKENS } from "./context-budget.js";
 export const AUTO_MEMORY_MAX_CHARS = 240;
 export const AUTO_MEMORY_MAX_ITEMS = 50;
 export const AUTO_LEARN_KEY = "sydear-agent.auto-learn-memory";

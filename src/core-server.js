@@ -12,6 +12,7 @@ import "./compute-instabox.js";
 import { MODELS } from "./provider.js";
 import { redactSecrets } from "./secrets.js";
 import { classifyCreditError, errorBodyText } from "./credit-errors.js";
+import { DEFAULT_CHAT_MAX_TOKENS, boundTurnBudgetTokens, clampMaxTokens } from "./context-budget.js";
 import { boundTimeout } from "./timeouts.js";
 import { createCoreStore, loadMasterKey } from "./core-store.js";
 import { contentDispositionAttachment } from "./file-tools.js";
@@ -97,9 +98,9 @@ function parseCookies(header) {
   return out;
 }
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, extraHeaders = null) {
   const payload = JSON.stringify(body);
-  res.writeHead(status, JSON_HEADERS);
+  res.writeHead(status, extraHeaders ? { ...JSON_HEADERS, ...extraHeaders } : JSON_HEADERS);
   res.end(payload);
 }
 
@@ -360,6 +361,7 @@ export async function createCoreRuntime({
         { role: "system", content: sys },
         { role: "user", content: routine.prompt },
       ],
+      maxTokens: DEFAULT_CHAT_MAX_TOKENS,
       timeoutMs: settings.llmTimeoutMs,
       fetchImpl,
     });
@@ -442,6 +444,7 @@ export async function createCoreRuntime({
         { role: "system", content: sys },
         { role: "user", content: job.prompt },
       ],
+      maxTokens: DEFAULT_CHAT_MAX_TOKENS,
       timeoutMs: settings.llmTimeoutMs,
       signal,
       fetchImpl,
@@ -623,6 +626,7 @@ export async function createCoreRuntime({
         if (body.llmTimeoutMs != null) body.llmTimeoutMs = boundTimeout(body.llmTimeoutMs, "llm");
         if (body.toolTimeoutMs != null) body.toolTimeoutMs = boundTimeout(body.toolTimeoutMs, "tool");
         if (body.turnTimeoutMs != null) body.turnTimeoutMs = boundTimeout(body.turnTimeoutMs, "turn");
+        if (body.turnBudgetTokens != null) body.turnBudgetTokens = boundTurnBudgetTokens(body.turnBudgetTokens);
         const settings = store.saveSettings(userId, body);
         try {
           const telegramStatus = await syncTelegram(userId);
@@ -768,6 +772,10 @@ export async function createCoreRuntime({
               model: body.model || priv.model,
               messages: body.messages || [],
               stream: true,
+              max_tokens: clampMaxTokens(body.max_tokens ?? body.maxTokens, DEFAULT_CHAT_MAX_TOKENS),
+              stream_options: body.stream_options && typeof body.stream_options === "object"
+                ? body.stream_options
+                : { include_usage: true },
               ...(Array.isArray(body.tools) && body.tools.length ? { tools: body.tools } : {}),
             }),
             signal: timeout,
@@ -784,6 +792,14 @@ export async function createCoreRuntime({
           const credit = classifyCreditError(upstream.status, detail);
           if (credit)
             return sendJson(res, upstream.status, { error: credit.message, code: credit.code });
+          if (upstream.status === 429) {
+            const retryAfter = upstream.headers?.get?.("retry-after");
+            const extraHdrs = retryAfter ? { "Retry-After": retryAfter } : null;
+            return sendJson(res, 429, {
+              error: "เรียกถี่เกินเพดาน รอสักครู่แล้วลองใหม่",
+              code: "rate_limit",
+            }, extraHdrs);
+          }
           return sendJson(res, upstream.status, {
             error: redactSecrets(detail || `เกตเวย์ตอบกลับผิดพลาด (${upstream.status})`, extras),
           });

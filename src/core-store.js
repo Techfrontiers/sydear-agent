@@ -8,6 +8,7 @@ import {
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { MODELS } from "./provider.js";
+import { DEFAULT_TURN_BUDGET_TOKENS, boundTurnBudgetTokens } from "./context-budget.js";
 import {
   DEFAULT_AGENT_NAME, normalizeAgentName, normalizeAgentPersona,
 } from "./identity.js";
@@ -57,6 +58,7 @@ export const DEFAULT_CORE_SETTINGS = {
   llmTimeoutMs: DEFAULT_LLM_TIMEOUT_MS,
   toolTimeoutMs: DEFAULT_TOOL_TIMEOUT_MS,
   turnTimeoutMs: DEFAULT_TURN_TIMEOUT_MS,
+  turnBudgetTokens: DEFAULT_TURN_BUDGET_TOKENS,
 };
 
 function httpError(status, message) {
@@ -323,6 +325,9 @@ function normalizeSettings(input = {}, previous = DEFAULT_CORE_SETTINGS) {
       ? previous.toolTimeoutMs : boundTimeout(input.toolTimeoutMs, "tool"),
     turnTimeoutMs: input.turnTimeoutMs == null
       ? previous.turnTimeoutMs : boundTimeout(input.turnTimeoutMs, "turn"),
+    turnBudgetTokens: input.turnBudgetTokens == null
+      ? (previous.turnBudgetTokens ?? DEFAULT_TURN_BUDGET_TOKENS)
+      : boundTurnBudgetTokens(input.turnBudgetTokens, previous.turnBudgetTokens ?? DEFAULT_TURN_BUDGET_TOKENS),
   };
 }
 
@@ -354,6 +359,7 @@ export function createCoreStore({
       llm_timeout_ms INTEGER NOT NULL,
       tool_timeout_ms INTEGER NOT NULL,
       turn_timeout_ms INTEGER NOT NULL,
+      turn_budget_tokens INTEGER NOT NULL DEFAULT 30000,
       sydear_api_key_enc TEXT,
       instabox_api_key_enc TEXT,
       telegram_bot_token_enc TEXT,
@@ -552,6 +558,14 @@ export function createCoreStore({
     CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created
       ON user_notifications(user_id, created_at DESC);`);
 
+    // Safe migration for existing DBs created before user_settings.turn_budget_tokens existed.
+  {
+    const cols = db.prepare("PRAGMA table_info(user_settings)").all();
+    if (!cols.some(c => c.name === "turn_budget_tokens")) {
+      db.exec(`ALTER TABLE user_settings ADD COLUMN turn_budget_tokens INTEGER NOT NULL DEFAULT ${DEFAULT_TURN_BUDGET_TOKENS}`);
+    }
+  }
+
   // Safe migration for existing DBs created before user_files.expires_at existed.
   {
     const cols = db.prepare("PRAGMA table_info(user_files)").all();
@@ -566,8 +580,9 @@ export function createCoreStore({
   const upsertStmt = db.prepare(`INSERT INTO user_settings (
       user_id, model, compute_provider, instabox_machine_id, instabox_machine_name,
       telegram_owner_id, telegram_enabled, llm_timeout_ms, tool_timeout_ms, turn_timeout_ms,
+      turn_budget_tokens,
       sydear_api_key_enc, instabox_api_key_enc, telegram_bot_token_enc, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       model=excluded.model,
       compute_provider=excluded.compute_provider,
@@ -578,6 +593,7 @@ export function createCoreStore({
       llm_timeout_ms=excluded.llm_timeout_ms,
       tool_timeout_ms=excluded.tool_timeout_ms,
       turn_timeout_ms=excluded.turn_timeout_ms,
+      turn_budget_tokens=excluded.turn_budget_tokens,
       sydear_api_key_enc=excluded.sydear_api_key_enc,
       instabox_api_key_enc=excluded.instabox_api_key_enc,
       telegram_bot_token_enc=excluded.telegram_bot_token_enc,
@@ -1033,6 +1049,7 @@ export function createCoreStore({
       llmTimeoutMs: row.llm_timeout_ms,
       toolTimeoutMs: row.tool_timeout_ms,
       turnTimeoutMs: row.turn_timeout_ms,
+      turnBudgetTokens: row.turn_budget_tokens == null ? DEFAULT_TURN_BUDGET_TOKENS : Number(row.turn_budget_tokens),
     } : { ...DEFAULT_CORE_SETTINGS };
     return {
       userId: asUserId(userId),
@@ -1055,6 +1072,7 @@ export function createCoreStore({
       record.llmTimeoutMs,
       record.toolTimeoutMs,
       record.turnTimeoutMs,
+      boundTurnBudgetTokens(record.turnBudgetTokens, DEFAULT_TURN_BUDGET_TOKENS),
       record.sydearApiKey ? encryptSecret(record.sydearApiKey, masterKey) : null,
       record.instaboxApiKey ? encryptSecret(record.instaboxApiKey, masterKey) : null,
       record.telegramBotToken ? encryptSecret(record.telegramBotToken, masterKey) : null,
@@ -1074,6 +1092,7 @@ export function createCoreStore({
       llmTimeoutMs: priv.llmTimeoutMs,
       toolTimeoutMs: priv.toolTimeoutMs,
       turnTimeoutMs: priv.turnTimeoutMs,
+      turnBudgetTokens: priv.turnBudgetTokens ?? DEFAULT_TURN_BUDGET_TOKENS,
       hasSydearKey: Boolean(priv.sydearApiKey),
       sydearKeyMask: maskSecret(priv.sydearApiKey),
       hasInstaboxKey: Boolean(priv.instaboxApiKey),

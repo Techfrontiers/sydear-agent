@@ -3,6 +3,8 @@
 
 import { redactSecrets } from "./secrets.js";
 import { classifyCreditError, errorBodyText } from "./credit-errors.js";
+import { clampMaxTokens, DEFAULT_CHAT_MAX_TOKENS } from "./context-budget.js";
+import { parseRetryAfterMs } from "./rate-queue.js";
 import { anySignal, createTimeoutSignal, envTimeouts } from "./timeouts.js";
 
 export function gatewayEndpoint(baseUrl, path) {
@@ -19,6 +21,9 @@ export async function streamInternalChat({
   model,
   messages,
   tools,
+  maxTokens,
+  max_tokens,
+  streamOptions,
   onDelta,
   signal,
   timeoutMs = envTimeouts().llmMs,
@@ -45,6 +50,8 @@ export async function streamInternalChat({
         model,
         messages,
         stream: true,
+        max_tokens: clampMaxTokens(maxTokens ?? max_tokens, DEFAULT_CHAT_MAX_TOKENS),
+        stream_options: streamOptions ?? { include_usage: true },
         ...(tools && tools.length ? { tools } : {}),
       }),
       signal: combined,
@@ -71,7 +78,11 @@ export async function streamInternalChat({
     } catch { /* ignore non-json */ }
     const credit = classifyCreditError(res.status, detail);
     if (credit) {
-      const err = Object.assign(new Error(credit.message), { kind: "quota", code: credit.code });
+      const err = Object.assign(new Error(credit.message), {
+        kind: credit.kind || "quota",
+        code: credit.code,
+        status: res.status,
+      });
       throw err;
     }
     const err = new Error(
@@ -80,7 +91,14 @@ export async function streamInternalChat({
       res.status === 429 ? "เรียกถี่เกินเพดาน รอสักครู่แล้วลองใหม่" :
       `เกตเวย์ตอบกลับผิดพลาด (${res.status})${detail ? " " + detail : ""}`,
     );
-    err.kind = res.status === 401 ? "auth" : "upstream";
+    err.status = res.status;
+    if (res.status === 429) {
+      err.kind = "rate_limit";
+      const ra = res.headers?.get?.("retry-after");
+      if (ra != null && ra !== "") err.retryAfterMs = parseRetryAfterMs(ra);
+    } else {
+      err.kind = res.status === 401 ? "auth" : "upstream";
+    }
     throw err;
   }
 
@@ -127,7 +145,7 @@ export async function streamInternalChat({
         catch { throw Object.assign(new Error("ข้อมูลจากเกตเวย์ไม่ถูกต้อง ลองใหม่อีกครั้ง"), { kind: "upstream" }); }
         if (chunk.error) throw Object.assign(new Error("Gateway stream error"), { kind: "upstream" });
         const reason = chunk.choices?.[0]?.finish_reason;
-        if (reason && !["stop", "tool_calls"].includes(reason))
+        if (reason && !["stop", "tool_calls", "length"].includes(reason))
           throw Object.assign(new Error("คำตอบไม่สมบูรณ์"), { kind: "upstream" });
         if (reason) { complete = true; finishReason = reason; }
         if (chunk.usage) usage = chunk.usage;

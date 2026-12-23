@@ -206,6 +206,10 @@
   .msg.assistant.rendered{white-space:normal}
   .msg.error .credit-topup-link{display:flex;width:fit-content;align-items:center;justify-content:center;margin-top:10px;padding:7px 16px;border-radius:999px;background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;font-weight:600;font-size:13px;text-decoration:none;box-shadow:var(--shadow-purple)}
   .msg.error .credit-topup-link:hover{background:var(--accent-3)}
+  .msg.error .credit-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .msg.error .credit-actions .credit-topup-link{margin-top:0}
+  .msg.error .resume-checkpoint-btn{display:inline-flex;align-items:center;justify-content:center;padding:7px 15px;border-radius:999px;border:1px solid var(--accent);background:var(--surface);color:var(--accent);font-weight:600;font-size:13px;cursor:pointer}
+  .msg.error .resume-checkpoint-btn:hover{background:var(--accent-soft)}
   .msg.error{background:var(--danger-soft);border:1px solid #FECDD3;color:var(--danger);font-size:14px;border-radius:14px}
   .msg .meta-row{display:flex;align-items:center;gap:8px;margin-top:8px;padding-top:7px;border-top:1px solid var(--border);
     font-size:11.5px;color:var(--muted)}
@@ -628,6 +632,12 @@
       <button id="clearSydearKey" class="ghost core-only" type="button">ลบคีย์ SYDEAR</button>
     </div>
     <div><span class="pill" id="keyState"></span></div>
+    <div class="row" style="margin-top:10px">
+      <label for="turnBudgetTokens">เพดานงบต่องาน (tokens)</label>
+      <input id="turnBudgetTokens" type="number" min="0" max="500000" step="1000" value="30000" aria-label="เพดานงบต่องาน (tokens)">
+      <button id="saveTurnBudget" type="button" class="ghost">บันทึกเพดานงบ</button>
+    </div>
+    <p class="sync-note" style="margin-top:4px">ระบบจะถามยืนยันก่อนดำเนินการต่อเมื่อใช้โทเคนถึงเพดานที่กำหนด (ใส่ 0 เพื่อไม่จำกัด)</p>
     <p class="card-link">จัดการบัญชี เครดิต และคีย์ API ได้ที่ <a class="ext-link" href="https://sydear.space/console/" target="_blank" rel="noopener noreferrer">SYDEAR Console</a></p>
   </div></details>
 

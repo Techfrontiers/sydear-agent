@@ -17,7 +17,7 @@ import space.sydear.agent.ui.SydearTheme
 import space.sydear.agent.agent.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
-    private var themeMode by mutableStateOf("system")
+    private var themeMode by mutableStateOf("light")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -38,7 +38,7 @@ test("dialogs: tool approval copy is concise formal Thai without raw JSON argume
 
 test("dialogs: allow-always store is scoped by compute provider or MCP server", () => {
   const storage = memoryStorage();
-  assert.equal(approvalScope("compute_exec", computeExec), approvalScope("compute_write", computeExec));
+  assert.notEqual(approvalScope("compute_exec", computeExec), approvalScope("compute_write", computeExec));
   assert.notEqual(approvalScope("compute_exec", computeExec), approvalScope("forecast", mcp));
   assert.notEqual(approvalScope("x", mcp), approvalScope("x", { ...mcp, serverName: "other" }));
   assert.deepEqual(readAllowAlways(storage), []);
@@ -61,7 +61,8 @@ test("dialogs: three-button approval — once, always (remembered), cancel", asy
   try {
     assert.equal(await approveTool("compute_exec", computeExec, { storage }), true);
     const opts = swal.calls[0];
-    assert.equal(opts.title, "อนุญาตให้รันคำสั่งบนเครื่องทำงาน?");
+    assert.equal(opts.titleText, "อนุญาตให้รันคำสั่งบนเครื่องทำงาน?");
+    assert.equal(opts.title, undefined);
     assert.equal(opts.confirmButtonText, "อนุญาตครั้งเดียว");
     assert.equal(opts.denyButtonText, "อนุญาตตลอดไป");
     assert.equal(opts.cancelButtonText, "ยกเลิก");
@@ -75,15 +76,24 @@ test("dialogs: three-button approval — once, always (remembered), cancel", asy
 
     swal = globalThis.Swal = fakeSwal({ isDenied: true });
     assert.equal(await approveTool("compute_exec", computeExec, { storage }), true);
-    assert.deepEqual(readAllowAlways(storage), ["compute:instabox"]);
+    assert.deepEqual(readAllowAlways(storage), ["compute:instabox:compute_exec"]);
 
     swal = globalThis.Swal = fakeSwal({ isDismissed: true });
-    assert.equal(await approveTool("compute_write", computeExec, { storage }), true,
-      "remembered compute scope approves without asking");
+    assert.equal(await approveTool("compute_exec", computeExec, { storage }), true,
+      "remembered per-tool scope approves without asking");
     assert.equal(swal.calls.length, 0);
+    swal = globalThis.Swal = fakeSwal({ isDismissed: true });
+    assert.equal(await approveTool("compute_write", computeExec, { storage }), false,
+      "approving exec does not approve other compute tools");
+    assert.equal(swal.calls.length, 1);
     assert.equal(await approveTool("forecast", mcp, { storage }), false,
       "MCP scope is independent from compute");
-    assert.equal(swal.calls.length, 1);
+    assert.equal(swal.calls.length, 2);
+    // Args are shown (redacted) so approval is not blind.
+    swal = globalThis.Swal = fakeSwal({ isConfirmed: true });
+    await approveTool("compute_write", computeExec, { storage, args: { path: "/data/x.txt", api_key: "sekret" } });
+    assert.match(swal.calls[0].text, /\/data\/x\.txt/);
+    assert.doesNotMatch(swal.calls[0].text, /sekret/);
   } finally { delete globalThis.Swal; }
 });
 

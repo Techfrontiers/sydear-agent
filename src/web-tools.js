@@ -130,6 +130,8 @@ export async function assertPublicWebUrl(raw, { lookupImpl = defaultWebLookup } 
   catch { throw webError(400, "URL ไม่ถูกต้อง กรุณาระบุ URL แบบเต็ม เช่น https://example.com"); }
   if (url.protocol !== "http:" && url.protocol !== "https:")
     throw webError(400, "รองรับเฉพาะ URL ที่ขึ้นต้นด้วย http หรือ https เท่านั้น");
+  if (url.port && url.port !== "80" && url.port !== "443")
+    throw webError(400, "อนุญาตเฉพาะพอร์ตมาตรฐาน 80/443 เท่านั้น");
   if (url.username || url.password)
     throw webError(400, "ห้ามใส่ชื่อผู้ใช้หรือรหัสผ่านใน URL");
   if (url.href.length > 2000) throw webError(400, "URL ยาวเกินไป");

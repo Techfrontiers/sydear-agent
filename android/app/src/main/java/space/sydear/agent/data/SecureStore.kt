@@ -67,8 +67,12 @@ class SecureStore(context: Context) {
         get() = prefs.getString(KEY_MCP, "[]") ?: "[]"
         set(value) { prefs.edit().putString(KEY_MCP, value).apply() }
 
+    var permissionOnboardingDone: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING, false)
+        set(value) { prefs.edit().putBoolean(KEY_ONBOARDING, value).apply() }
+
     var themeMode: String
-        get() = prefs.getString(KEY_THEME, "system") ?: "system"
+        get() = prefs.getString(KEY_THEME, "light") ?: "light"
         set(value) { prefs.edit().putString(KEY_THEME, value).apply() }
 
     fun clearSession() {
@@ -94,5 +98,6 @@ class SecureStore(context: Context) {
         private const val KEY_SKILL_HELLO = "skill_hello"
         private const val KEY_MCP = "mcp_servers"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_ONBOARDING = "permission_onboarding_done"
     }
 }

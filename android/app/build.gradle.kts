@@ -4,6 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Version + signing come from CI env so every published build is signed with
+// the same release key and versionCode always increases (install-over works).
+val appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "2").toInt()
+val appVersionName = System.getenv("APP_VERSION_NAME") ?: "0.3.0"
+val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+
 android {
     namespace = "space.sydear.agent"
     compileSdk = 35
@@ -12,15 +18,27 @@ android {
         applicationId = "space.sydear.agent"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_BASE_URL", "\"https://agent.sydear.space\"")
         manifestPlaceholders["appAuthRedirectScheme"] = "sydearagent"
     }
 
+    signingConfigs {
+        if (!keystorePath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "sydear-agent"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (!keystorePath.isNullOrBlank()) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -29,6 +47,8 @@ android {
         }
         debug {
             applicationIdSuffix = ""
+            // Same key as release when available: debug builds install over release and vice versa.
+            if (!keystorePath.isNullOrBlank()) signingConfig = signingConfigs.getByName("release")
         }
     }
 

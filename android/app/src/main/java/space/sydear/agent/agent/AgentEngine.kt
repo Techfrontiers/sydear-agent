@@ -47,6 +47,7 @@ class AgentEngine(
         onAssistantDelta: (String) -> Unit,
         onUsage: (TurnUsage) -> Unit,
         cancelled: () -> Boolean,
+        imageDataUrl: String? = null,
     ): TurnUsage {
         if (!resume) {
             history += ChatMessage("user", userText)
@@ -80,7 +81,21 @@ class AgentEngine(
                     ),
                 ),
             )
-            history.forEach { msg -> messages.put(serializeMessage(msg, oldTool = true)) }
+            history.forEachIndexed { idx, msg ->
+                val obj = serializeMessage(msg, oldTool = true)
+                if (!imageDataUrl.isNullOrBlank() && idx == turnStart && msg.role == "user") {
+                    obj.put(
+                        "content",
+                        JSONArray()
+                            .put(JSONObject().put("type", "text").put("text", msg.content))
+                            .put(
+                                JSONObject().put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", imageDataUrl)),
+                            ),
+                    )
+                }
+                messages.put(obj)
+            }
             val streamed = StringBuilder()
             val result = api.streamChat(
                 model = model,

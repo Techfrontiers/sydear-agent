@@ -128,7 +128,10 @@ export async function assertSafeWebhookDestination(raw, { lookup = defaultDnsLoo
   let addresses;
   try { addresses = await lookup(url.hostname); }
   catch { throw httpError(502, "ตรวจสอบปลายทาง Webhook ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง"); }
-  for (const address of addresses || []) {
+  if (!Array.isArray(addresses) || !addresses.length) {
+    throw httpError(502, "ไม่พบที่อยู่ของปลายทาง Webhook");
+  }
+  for (const address of addresses) {
     if (isPrivateIp(address)) throw httpError(400, "ปฏิเสธปลายทางที่ชี้ไปยังเครือข่ายภายใน");
   }
   return url;

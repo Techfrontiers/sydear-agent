@@ -15,19 +15,18 @@ import space.sydear.agent.agent.StreamResult
 import java.util.concurrent.TimeUnit
 
 class SydearApi(
-    private val store: SecureStore,
+    private val baseUrlProvider: () -> String,
+    private val tokenProvider: () -> String?,
+    private val client: OkHttpClient = defaultClient(),
 ) {
-    private val jsonType = "application/json; charset=utf-8".toMediaType()
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.MINUTES)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
+    constructor(store: SecureStore) : this({ store.baseUrl }, { store.accessToken })
 
-    private fun url(path: String) = store.baseUrl.trimEnd('/') + path
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private fun url(path: String) = baseUrlProvider().trimEnd('/') + path
 
     private fun authed(builder: Request.Builder): Request.Builder {
-        val token = store.accessToken
+        val token = tokenProvider()
         if (!token.isNullOrBlank()) builder.header("Authorization", "Bearer $token")
         builder.header("Accept", "application/json")
         return builder
@@ -85,20 +84,41 @@ class SydearApi(
         return (0 until arr.length()).map { arr.getString(it) }
     }
 
-    suspend fun settings(): SettingsInfo {
-        val obj = request("/api/settings")
-        return SettingsInfo(
-            model = obj.optString("model", "glm-5.3-flash"),
-            turnBudgetTokens = obj.optInt("turnBudgetTokens", 30000),
-        )
-    }
+    suspend fun settings(): SettingsInfo = settingsFrom(request("/api/settings"))
 
     suspend fun saveSettings(model: String? = null, turnBudgetTokens: Int? = null): SettingsInfo {
         val body = JSONObject()
         if (model != null) body.put("model", model)
         if (turnBudgetTokens != null) body.put("turnBudgetTokens", turnBudgetTokens)
-        val obj = request("/api/settings", "PUT", body)
-        return SettingsInfo(obj.optString("model"), obj.optInt("turnBudgetTokens", 30000))
+        return settingsFrom(request("/api/settings", "PUT", body))
+    }
+
+    suspend fun saveSettingsPatch(body: JSONObject): SettingsInfo =
+        settingsFrom(request("/api/settings", "PUT", body))
+
+    suspend fun issueSydearKey(): SettingsInfo {
+        request("/api/gateway/issue-key", "POST", JSONObject())
+        return settings()
+    }
+
+    private fun settingsFrom(obj: JSONObject): SettingsInfo {
+        val telegram = obj.optJSONObject("telegram")
+        return SettingsInfo(
+            model = obj.optString("model", "glm-5.3-flash"),
+            turnBudgetTokens = obj.optInt("turnBudgetTokens", 30000),
+            computeProvider = obj.optString("computeProvider", "none"),
+            instaboxMachineId = obj.optString("instaboxMachineId"),
+            instaboxMachineName = obj.optString("instaboxMachineName"),
+            telegramOwnerId = obj.optString("telegramOwnerId"),
+            telegramEnabled = obj.optBoolean("telegramEnabled"),
+            hasSydearKey = obj.optBoolean("hasSydearKey"),
+            sydearKeyMask = obj.optString("sydearKeyMask"),
+            hasInstaboxKey = obj.optBoolean("hasInstaboxKey"),
+            instaboxKeyMask = obj.optString("instaboxKeyMask"),
+            hasTelegramToken = obj.optBoolean("hasTelegramToken"),
+            telegramTokenMask = obj.optString("telegramTokenMask"),
+            telegramState = telegram?.optString("state").orEmpty(),
+        )
     }
 
     suspend fun identity(): IdentityInfo {
@@ -273,22 +293,183 @@ class SydearApi(
                 val text = res.body?.string().orEmpty()
                 throw parseError(res, text)
             }
-            val parser = SseParser()
+            val contentType = res.header("Content-Type").orEmpty()
             val source = res.body?.source() ?: throw ApiException(502, "เกตเวย์ไม่ได้ส่งข้อมูลกลับมา")
+            if (contentType.contains("application/json") && !contentType.contains("event-stream")) {
+                val text = source.readUtf8()
+                return@use SseParser().ingestNonStreaming(text, onDelta)
+            }
+            val parser = SseParser()
+            var sawSse = false
+            val raw = StringBuilder()
             while (!source.exhausted()) {
                 if (cancelled()) throw ApiException(499, "หยุดแล้ว")
                 val line = source.readUtf8Line() ?: break
+                raw.append(line).append('\n')
+                if (line.trim().startsWith("data:")) sawSse = true
                 parser.onLine(line, onDelta)
+            }
+            if (!sawSse && raw.toString().trim().startsWith("{")) {
+                return@use SseParser().ingestNonStreaming(raw.toString(), onDelta)
             }
             parser.result()
         }
     }
 
-    suspend fun webSearch(query: String): JSONObject =
-        request("/api/web/search", "POST", JSONObject().put("query", query).put("limit", 5))
+    suspend fun webSearch(query: String, limit: Int? = null): JSONObject {
+        val body = JSONObject().put("query", query)
+        if (limit != null) body.put("limit", limit)
+        return request("/api/web/search", "POST", body)
+    }
 
-    suspend fun webFetch(target: String): JSONObject =
-        request("/api/web/fetch", "POST", JSONObject().put("url", target))
+    suspend fun webFetch(target: String, maxChars: Int? = null): JSONObject {
+        val body = JSONObject().put("url", target)
+        if (maxChars != null) body.put("maxChars", maxChars)
+        return request("/api/web/fetch", "POST", body)
+    }
+
+    suspend fun reverseGeocode(lat: Double, lng: Double): JSONObject =
+        request("/api/geocode/reverse?lat=${java.net.URLEncoder.encode(lat.toString(), "UTF-8")}&lng=${java.net.URLEncoder.encode(lng.toString(), "UTF-8")}")
+
+    suspend fun getFile(id: String): JSONObject {
+        val obj = request("/api/files/${java.net.URLEncoder.encode(id, "UTF-8")}")
+        return obj.optJSONObject("file") ?: obj
+    }
+
+    suspend fun createMemory(text: String, category: String? = null, source: String = "auto"): JSONObject {
+        val body = JSONObject().put("text", text).put("source", source)
+        if (!category.isNullOrBlank()) body.put("category", category)
+        return request("/api/memories", "POST", body)
+    }
+
+    suspend fun updateMemory(id: String, text: String? = null, enabled: Boolean? = null): JSONObject {
+        val body = JSONObject()
+        if (text != null) body.put("text", text)
+        if (enabled != null) body.put("enabled", enabled)
+        return request("/api/memories/${java.net.URLEncoder.encode(id, "UTF-8")}", "PUT", body)
+    }
+
+    suspend fun listVault(): List<VaultItem> {
+        val arr = request("/api/vault").optJSONArray("items") ?: JSONArray()
+        return (0 until arr.length()).map { i ->
+            val v = arr.getJSONObject(i)
+            VaultItem(v.optString("id"), v.optString("kind"), v.optString("label"), v.optString("hint"))
+        }
+    }
+
+    suspend fun createVault(kind: String, label: String, payload: JSONObject): VaultItem {
+        val obj = request("/api/vault", "POST", JSONObject().put("kind", kind).put("label", label).put("payload", payload))
+        val item = obj.optJSONObject("item") ?: obj
+        return VaultItem(item.optString("id"), item.optString("kind"), item.optString("label"), item.optString("hint"))
+    }
+
+    suspend fun deleteVault(id: String) {
+        request("/api/vault/${java.net.URLEncoder.encode(id, "UTF-8")}", "DELETE")
+    }
+
+    suspend fun listDrafts(): JSONArray =
+        request("/api/drafts").optJSONArray("drafts") ?: JSONArray()
+
+    suspend fun sendDraft(id: String): JSONObject =
+        request("/api/drafts/${java.net.URLEncoder.encode(id, "UTF-8")}/send", "POST", JSONObject())
+
+    suspend fun discardDraft(id: String): JSONObject =
+        request("/api/drafts/${java.net.URLEncoder.encode(id, "UTF-8")}/discard", "POST", JSONObject())
+
+    suspend fun createConnector(payload: JSONObject): JSONObject =
+        request("/api/connectors", "POST", payload)
+
+    suspend fun updateConnector(id: String, payload: JSONObject): JSONObject =
+        request("/api/connectors/${java.net.URLEncoder.encode(id, "UTF-8")}", "PUT", payload)
+
+    suspend fun deleteConnector(id: String) {
+        request("/api/connectors/${java.net.URLEncoder.encode(id, "UTF-8")}", "DELETE")
+    }
+
+    suspend fun cancelJob(id: String): JSONObject =
+        request("/api/jobs/${java.net.URLEncoder.encode(id, "UTF-8")}/cancel", "POST", JSONObject())
+
+    suspend fun deleteJob(id: String) {
+        request("/api/jobs/${java.net.URLEncoder.encode(id, "UTF-8")}", "DELETE")
+    }
+
+    suspend fun listArtifactItems(): List<ArtifactItem> {
+        val arr = listArtifacts()
+        return (0 until arr.length()).map { i ->
+            val a = arr.getJSONObject(i)
+            ArtifactItem(a.optString("id"), a.optString("title"), a.optString("url"), a.optLong("expires_at"))
+        }
+    }
+
+    suspend fun clearSessions() {
+        request("/api/sessions", "DELETE")
+    }
+
+    suspend fun listRoutines(): JSONArray =
+        request("/api/routines").optJSONArray("routines") ?: JSONArray()
+
+    suspend fun createRoutine(payload: JSONObject): JSONObject =
+        request("/api/routines", "POST", payload)
+
+    suspend fun updateRoutine(id: String, payload: JSONObject): JSONObject =
+        request("/api/routines/${java.net.URLEncoder.encode(id, "UTF-8")}", "PUT", payload)
+
+    suspend fun deleteRoutine(id: String) {
+        request("/api/routines/${java.net.URLEncoder.encode(id, "UTF-8")}", "DELETE")
+    }
+
+    suspend fun listSkills(): JSONArray =
+        request("/api/skills").optJSONArray("skills") ?: JSONArray()
+
+    suspend fun createSkill(payload: JSONObject): JSONObject =
+        request("/api/skills", "POST", payload)
+
+    suspend fun updateSkill(id: String, payload: JSONObject): JSONObject =
+        request("/api/skills/${java.net.URLEncoder.encode(id, "UTF-8")}", "PUT", payload)
+
+    suspend fun deleteSkill(id: String) {
+        request("/api/skills/${java.net.URLEncoder.encode(id, "UTF-8")}", "DELETE")
+    }
+
+    suspend fun listJobs(): JSONArray =
+        request("/api/jobs").optJSONArray("jobs") ?: JSONArray()
+
+    suspend fun createJob(payload: JSONObject): JSONObject =
+        request("/api/jobs", "POST", payload)
+
+    suspend fun listConnectors(): JSONArray =
+        request("/api/connectors").optJSONArray("connectors") ?: JSONArray()
+
+    suspend fun createDraft(payload: JSONObject): JSONObject =
+        request("/api/drafts", "POST", payload)
+
+    suspend fun listArtifacts(): JSONArray =
+        request("/api/artifacts").optJSONArray("artifacts") ?: JSONArray()
+
+    suspend fun createArtifact(title: String, html: String): JSONObject {
+        val obj = request("/api/artifacts", "POST", JSONObject().put("title", title).put("html", html))
+        return obj.optJSONObject("artifact") ?: obj
+    }
+
+    suspend fun deleteArtifact(id: String) {
+        request("/api/artifacts/${java.net.URLEncoder.encode(id, "UTF-8")}", "DELETE")
+    }
+
+    suspend fun compute(action: String, body: JSONObject? = null): JSONObject {
+        val path = "/api/compute/$action"
+        return if (action == "status") request(path) else request(path, "POST", body ?: JSONObject())
+    }
+
+    companion object {
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.MINUTES)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        fun forTests(baseUrl: String, token: String = "test-token", client: OkHttpClient = defaultClient()) =
+            SydearApi({ baseUrl }, { token }, client)
+    }
 
     private fun sessionFrom(obj: JSONObject, includeMessages: Boolean): ChatSession {
         val messages = mutableListOf<ChatMessage>()

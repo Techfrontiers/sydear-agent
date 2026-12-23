@@ -1,12 +1,17 @@
 package space.sydear.agent.ui
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import java.io.File
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,9 +22,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,9 +40,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -66,6 +75,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -90,18 +102,26 @@ import space.sydear.agent.data.FileItem
 import space.sydear.agent.data.IdentityInfo
 import space.sydear.agent.data.MemoryItem
 import space.sydear.agent.data.NotificationItem
+import space.sydear.agent.device.AndroidDeviceBridge
+import space.sydear.agent.device.DeviceCapability
 import java.util.UUID
 
 private enum class Pane { Chat, Settings, Files, Notifications }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SydearRoot(app: SydearApp, initialIntent: Intent?) {
+fun SydearRoot(
+    app: SydearApp,
+    initialIntent: Intent?,
+    themeMode: String = "system",
+    onThemeMode: (String) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var signedIn by remember { mutableStateOf(!app.store.accessToken.isNullOrBlank()) }
     var bootError by remember { mutableStateOf<String?>(null) }
     var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
     var credit by remember { mutableStateOf<Double?>(null) }
 
     LaunchedEffect(initialIntent?.data) {
@@ -137,6 +157,7 @@ fun SydearRoot(app: SydearApp, initialIntent: Intent?) {
         try {
             val me = app.api.me()
             displayName = me.displayName.ifBlank { me.email.ifBlank { "สมาชิก SYDEAR" } }
+            email = me.email
             credit = me.creditBalance
         } catch (e: ApiException) {
             if (e.status == 401) {
@@ -175,7 +196,10 @@ fun SydearRoot(app: SydearApp, initialIntent: Intent?) {
     ChatShell(
         app = app,
         displayName = displayName,
+        email = email,
         credit = credit,
+        themeMode = themeMode,
+        onThemeMode = onThemeMode,
         onSignedOut = {
             scope.launch { app.api.revoke() }
             app.store.clearSession()
@@ -252,11 +276,66 @@ private fun LoginScreen(
 private fun ChatShell(
     app: SydearApp,
     displayName: String,
+    email: String,
     credit: Double?,
+    themeMode: String,
+    onThemeMode: (String) -> Unit,
     onSignedOut: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var permissionWaiter by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
+    var pendingCapability by remember { mutableStateOf<DeviceCapability?>(null) }
+    val runtimePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val granted = if (pendingCapability == DeviceCapability.LOCATION) result.values.any { it }
+        else result.isNotEmpty() && result.values.all { it }
+        permissionWaiter?.complete(granted)
+        permissionWaiter = null
+        pendingCapability = null
+    }
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            } catch (_: Exception) { }
+            app.store.deviceFolderUri = uri.toString()
+            permissionWaiter?.complete(true)
+        } else {
+            permissionWaiter?.complete(false)
+        }
+        permissionWaiter = null
+        pendingCapability = null
+    }
+    val deviceBridge = remember {
+        AndroidDeviceBridge(context.applicationContext, app.store, app.api) { capability ->
+            if (capability == DeviceCapability.NOTIFICATION_LISTENER) {
+                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                false
+            } else {
+                val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                permissionWaiter = deferred
+                pendingCapability = capability
+                when (capability) {
+                    DeviceCapability.LOCATION -> runtimePermissionLauncher.launch(
+                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                    )
+                    DeviceCapability.CALENDAR_READ -> runtimePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+                    DeviceCapability.CALENDAR_WRITE -> runtimePermissionLauncher.launch(
+                        arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+                    )
+                    DeviceCapability.NOTIFICATIONS_POST -> {
+                        if (Build.VERSION.SDK_INT >= 33) runtimePermissionLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                        else deferred.complete(true)
+                    }
+                    DeviceCapability.FILES_FOLDER -> folderLauncher.launch(null)
+                    DeviceCapability.NOTIFICATION_LISTENER -> deferred.complete(false)
+                }
+                deferred.await()
+            }
+        }
+    }
     var pane by remember { mutableStateOf(Pane.Chat) }
     val sessions = remember { mutableStateListOf<ChatSession>() }
     var activeId by remember { mutableStateOf<String?>(null) }
@@ -308,7 +387,7 @@ private fun ChatShell(
         try {
             val chat = app.api.getChat(id)
             messages.clear()
-            messages.addAll(chat.messages.filter { it.role == "user" || it.role == "assistant" })
+            messages.addAll(chat.messages)
         } catch (_: Exception) { }
     }
 
@@ -332,24 +411,34 @@ private fun ChatShell(
         streaming = ""
         status = "กำลังคิด…"
         turnJob = scope.launch {
-            val engine = AgentEngine(app.api) { req ->
-                val always = app.store.allowAlways
-                if (req.scope in always) true
-                else {
-                    val deferred = kotlinx.coroutines.CompletableDeferred<String>()
-                    permission = req
-                    permissionCont = deferred
-                    val decision = deferred.await()
-                    permission = null
-                    permissionCont = null
-                    if (decision == "always") {
-                        app.store.allowAlways = always + req.scope
-                        true
-                    } else decision == "once"
-                }
-            }
+            val engine = AgentEngine(
+                api = app.api,
+                approve = { req ->
+                    val always = app.store.allowAlways
+                    if (req.scope in always) true
+                    else {
+                        val deferred = kotlinx.coroutines.CompletableDeferred<String>()
+                        permission = req
+                        permissionCont = deferred
+                        val decision = deferred.await()
+                        permission = null
+                        permissionCont = null
+                        if (decision == "always") {
+                            app.store.allowAlways = always + req.scope
+                            true
+                        } else decision == "once"
+                    }
+                },
+                device = deviceBridge,
+                email = email,
+                onCheckpoint = { snapshot ->
+                    messages.clear()
+                    messages.addAll(snapshot)
+                    persist()
+                },
+            )
+            val history = messages.toMutableList()
             try {
-                val history = messages.toMutableList()
                 usage = engine.runTurn(
                     history = history,
                     userText = text,
@@ -363,12 +452,15 @@ private fun ChatShell(
                     cancelled = { cancelled },
                 )
                 messages.clear()
-                messages.addAll(history.filter { it.role == "user" || (it.role == "assistant" && it.content.isNotBlank()) })
+                messages.addAll(history)
                 streaming = ""
                 status = ""
                 resumeAvailable = false
                 persist()
             } catch (e: ApiException) {
+                messages.clear()
+                messages.addAll(history)
+                persist()
                 streaming = ""
                 when {
                     e.code == "insufficient_credits" || e.status == 402 -> {
@@ -384,6 +476,8 @@ private fun ChatShell(
                     else -> status = e.message
                 }
             } catch (e: Exception) {
+                messages.clear()
+                messages.addAll(history)
                 status = e.message ?: "เกิดข้อผิดพลาด"
             } finally {
                 busy = false
@@ -455,14 +549,42 @@ private fun ChatShell(
             containerColor = Obsidian,
             topBar = {
                 TopAppBar(
-                    title = { Text(if (pane == Pane.Chat) identity.agentName else paneTitle(pane)) },
+                    title = {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(SurfaceDark)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.sydear_logo),
+                                    contentDescription = "โลโก้ SYDEAR Agent",
+                                    modifier = Modifier.size(22.dp).clip(RoundedCornerShape(8.dp)),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (pane == Pane.Chat) identity.agentName else paneTitle(pane), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            }
+                        }
+                    },
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        IconButton(
+                            onClick = { scope.launch { drawerState.open() } },
+                            modifier = Modifier.padding(start = 4.dp).clip(CircleShape).background(SurfaceDark),
+                        ) {
                             Icon(Icons.Default.Menu, contentDescription = "เมนู")
                         }
                     },
                     actions = {
-                        IconButton(onClick = { pane = Pane.Notifications }) {
+                        IconButton(
+                            onClick = { pane = Pane.Notifications },
+                            modifier = Modifier.padding(end = 4.dp).clip(CircleShape).background(SurfaceDark),
+                        ) {
                             BadgedBox(badge = { if (unread > 0) Badge { Text(unread.toString()) } }) {
                                 Icon(Icons.Default.Notifications, contentDescription = "การแจ้งเตือน")
                             }
@@ -475,7 +597,7 @@ private fun ChatShell(
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (pane) {
                     Pane.Chat -> ChatPane(
-                        messages = messages,
+                        messages = messages.filter { it.role == "user" || (it.role == "assistant" && it.content.isNotBlank()) },
                         streaming = streaming,
                         status = status,
                         usage = usage,
@@ -488,6 +610,8 @@ private fun ChatShell(
                         credit = credit,
                         listState = listState,
                         onInput = { input = it },
+                        assistantName = identity.agentName,
+                        onAttach = { pane = Pane.Files },
                         onSend = {
                             val text = input.trim()
                             if (text.isNotEmpty()) {
@@ -498,12 +622,19 @@ private fun ChatShell(
                         onStop = { cancelled = true; turnJob?.cancel() },
                         onResume = { startTurn("", resume = true) },
                     )
-                    Pane.Settings -> SettingsPane(
+                    Pane.Settings -> SettingsScreen(
+                        app = app,
+                        deviceBridge = deviceBridge,
+                        onPickFolder = { folderLauncher.launch(null) },
+                        themeMode = themeMode,
+                        onThemeMode = onThemeMode,
                         models = models,
                         model = model,
                         identity = identity,
                         budget = budget,
                         memories = memories,
+                        sessions = sessions,
+                        files = files,
                         notificationsEnabled = app.store.notificationsEnabled,
                         displayName = displayName,
                         credit = credit,
@@ -520,13 +651,28 @@ private fun ChatShell(
                             budget = it
                             scope.launch { try { app.api.saveSettings(turnBudgetTokens = it) } catch (_: Exception) {} }
                         },
-                        onDeleteMemory = { id ->
-                            scope.launch {
-                                try { app.api.deleteMemory(id); memories = app.api.listMemories() } catch (_: Exception) {}
-                            }
-                        },
+                        onMemories = { memories = it },
                         onNotifications = { app.store.notificationsEnabled = it },
                         onBaseUrl = { app.store.baseUrl = it },
+                        onOpenSession = { id ->
+                            activeId = id
+                            pane = Pane.Chat
+                        },
+                        onNewSession = {
+                            activeId = UUID.randomUUID().toString()
+                            messages.clear()
+                            pane = Pane.Chat
+                        },
+                        onDeleteSession = { id ->
+                            scope.launch {
+                                try { app.api.deleteChat(id) } catch (_: Exception) {}
+                                if (activeId == id) {
+                                    activeId = null
+                                    messages.clear()
+                                }
+                                refreshMeta()
+                            }
+                        },
                         onSignOut = onSignedOut,
                     )
                     Pane.Files -> FilesPane(
@@ -616,13 +762,16 @@ private fun ChatPane(
     rateWait: String?,
     resumeAvailable: Boolean,
     credit: Double?,
+    assistantName: String,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onInput: (String) -> Unit,
+    onAttach: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onResume: () -> Unit,
 ) {
     val context = LocalContext.current
+    val colors = LocalSydearColors.current
     Column(Modifier.fillMaxSize()) {
         if (messages.isEmpty() && streaming.isBlank()) {
             Column(
@@ -641,40 +790,55 @@ private fun ChatPane(
                 if (credit != null) Text("เครดิต ${credit.toInt()}", color = TextMuted, modifier = Modifier.padding(top = 4.dp))
             }
         } else {
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp), state = listState) {
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), state = listState) {
                 items(messages.size) { idx ->
                     val msg = messages[idx]
                     val mine = msg.role == "user"
                     Column(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
                     ) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (mine) Accent else SurfaceDark)
-                                .padding(12.dp)
-                                .fillMaxWidth(0.92f),
-                        ) {
-                            if (mine) Text(msg.content, color = TextPrimary)
-                            else MarkdownText(msg.content)
+                        if (mine) {
+                            Box(
+                                Modifier
+                                    .widthIn(max = 300.dp)
+                                    .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                                    .background(colors.userBubble)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text(msg.content, color = colors.userText)
+                            }
+                        } else {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(colors.assistantBubble)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                MarkdownText(msg.content)
+                            }
                         }
                     }
                 }
                 if (streaming.isNotBlank()) {
                     item {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(16.dp)).background(SurfaceDark).padding(12.dp),
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(colors.assistantBubble)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                         ) { MarkdownText(streaming) }
                     }
                 }
             }
         }
         if (status.isNotBlank()) {
-            Text(status, color = AccentSoft, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 13.sp)
+            Text(status, color = AccentSoft, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp), fontSize = 13.sp)
         }
         if (!rateWait.isNullOrBlank()) {
-            Text("กำลังรอคิว: $rateWait", color = TextMuted, modifier = Modifier.padding(horizontal = 16.dp))
+            Text("กำลังรอคิว: $rateWait", color = TextMuted, modifier = Modifier.padding(horizontal = 20.dp))
         }
         if (creditCap) {
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -692,33 +856,74 @@ private fun ChatPane(
         val footer = buildString {
             append(model)
             if (usage.totalTokens > 0) {
-                append(" • ${usage.totalTokens} tokens (เข้า ${usage.promptTokens} / ออก ${usage.completionTokens})")
+                append(" • ${usage.totalTokens} tokens")
                 if (usage.rounds > 1) append(" • ${usage.rounds} รอบ")
             }
         }
-        Text(footer, color = TextMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Text(
+            footer,
+            color = TextMuted,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+        )
+        val canSend = input.trim().isNotEmpty() && !busy
         Row(
-            Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .shadow(8.dp, RoundedCornerShape(28.dp), clip = false)
+                .clip(RoundedCornerShape(28.dp))
+                .background(colors.composerSurface)
+                .border(1.dp, colors.composerBorder, RoundedCornerShape(28.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.Bottom,
         ) {
-            OutlinedTextField(
+            IconButton(
+                onClick = onAttach,
+                modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.plusButton),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "แนบไฟล์", tint = colors.textPrimary)
+            }
+            BasicTextField(
                 value = input,
                 onValueChange = onInput,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("พิมพ์คำสั่งที่ต้องการ") },
                 enabled = !busy,
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 10.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(color = colors.textPrimary, fontSize = 16.sp),
+                cursorBrush = SolidColor(colors.accent),
+                maxLines = 5,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
+                keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+                decorationBox = { inner ->
+                    if (input.isBlank()) {
+                        Text("ถาม $assistantName", color = colors.textMuted, fontSize = 16.sp)
+                    }
+                    inner()
+                },
             )
-            Spacer(Modifier.width(8.dp))
-            if (busy) {
-                IconButton(onClick = onStop, modifier = Modifier.background(Danger, CircleShape)) {
-                    Icon(Icons.Default.Stop, contentDescription = "หยุด", tint = TextPrimary)
-                }
-            } else {
-                IconButton(onClick = onSend, modifier = Modifier.background(Accent, CircleShape)) {
-                    Icon(Icons.Default.Send, contentDescription = "ส่ง", tint = TextPrimary)
-                }
+            val sendBg = when {
+                busy -> colors.danger
+                canSend -> colors.sendEnabled
+                else -> colors.sendDisabled
+            }
+            val sendTint = when {
+                busy -> Color.White
+                canSend -> colors.sendEnabledIcon
+                else -> colors.sendDisabledIcon
+            }
+            IconButton(
+                onClick = { if (busy) onStop() else if (canSend) onSend() },
+                modifier = Modifier.size(40.dp).clip(CircleShape).background(sendBg),
+            ) {
+                Icon(
+                    if (busy) Icons.Default.Stop else Icons.Filled.ArrowUpward,
+                    contentDescription = if (busy) "หยุด" else "ส่ง",
+                    tint = sendTint,
+                )
             }
         }
     }
@@ -726,6 +931,9 @@ private fun ChatPane(
 
 @Composable
 private fun SettingsPane(
+    app: SydearApp,
+    deviceBridge: AndroidDeviceBridge,
+    onPickFolder: () -> Unit,
     models: List<String>,
     model: String,
     identity: IdentityInfo,
@@ -751,6 +959,8 @@ private fun SettingsPane(
         Text("บัญชี", fontWeight = FontWeight.Bold)
         Text(displayName, color = TextMuted)
         if (credit != null) Text("เครดิตคงเหลือ ${credit.toInt()} · ใช้เครดิต SYDEAR Gateway", color = TextMuted)
+        Spacer(Modifier.height(12.dp))
+        DevicePermissionsSection(app = app, bridge = deviceBridge, onPickFolder = onPickFolder)
         Spacer(Modifier.height(12.dp))
         Text("โมเดล", fontWeight = FontWeight.Bold)
         models.forEach { item ->
